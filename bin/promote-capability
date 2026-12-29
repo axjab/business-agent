@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import sys
@@ -21,6 +22,9 @@ def main(argv: list[str]) -> int:
     if not re.match(r"^[a-z0-9][a-z0-9-]*$", args.name):
         print("Skill name must be kebab-case.", file=sys.stderr)
         return 2
+    if os.environ.get("BIZ_SANDBOXED") == "1":
+        print("Capability promotion must run outside the agent sandbox, from a founder OS terminal.", file=sys.stderr)
+        return 2
     data = B.data_dir()
     if not data.is_dir():
         print(f"Data root missing: {data}. Run `just init-data`.", file=sys.stderr)
@@ -28,8 +32,12 @@ def main(argv: list[str]) -> int:
     policy = B.read_json(data / "config" / "policy.json", {})
     approvers = [str(a) for a in policy.get("approvers", [])]
     approver = B.os_user()
-    if approver not in approvers:
-        print(f"OS user '{approver}' is not an authorized approver ({', '.join(approvers)}).", file=sys.stderr)
+    approver_uid = B.os_uid()
+    if not B.approver_allowed(policy, uid=approver_uid, user=approver):
+        print(
+            f"OS user '{approver}' (uid {approver_uid}) is not an authorized approver ({', '.join(approvers)}).",
+            file=sys.stderr,
+        )
         return 2
 
     staged = B.REPO / "skills" / "_staging" / args.name
@@ -98,13 +106,15 @@ def main(argv: list[str]) -> int:
     shutil.move(str(staged), str(active))
     B.write_text_atomic(
         active / "VERSION",
-        f"promoted_at: {B.utc_now()}\npromoted_by: {approver}\nproposal: {args.proposal}\nsha256: {staged_sha}\n",
+        f"promoted_at: {B.utc_now()}\npromoted_by: {approver}\npromoted_by_uid: {approver_uid}\n"
+        f"proposal: {args.proposal}\nsha256: {staged_sha}\n",
     )
     B.append_audit(
         data,
         "capability_promoted",
         name=args.name,
         approved_by=approver,
+        approved_by_uid=approver_uid,
         proposal=args.proposal,
         sha256=staged_sha,
         replaced=bool(args.replace),

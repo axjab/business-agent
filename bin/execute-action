@@ -1,31 +1,78 @@
 #!/usr/bin/env python3
-"""Execute an approved, digest-intact Action Request through a configured adapter."""
+"""Execute an approved, adapter-bound, verified Action Request."""
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bizlib as B
 
 
-def load_approvers(data: Path) -> tuple[dict, list[str]]:
-    policy = B.read_json(data / "config" / "policy.json", {}) or {}
-    return policy, [str(a) for a in policy.get("approvers", [])]
+def write_approved_state(data: Path, approved_path: Path, action_id: str, state: str, error: str = "") -> None:
+    current = B.read_json(approved_path, None)
+    if not current or current.get("digest") != B.action_digest(current):
+        return
+    if state == "approved":
+        current.pop("execution_state", None)
+    else:
+        current["execution_state"] = state
+    current["last_attempt"] = {
+        "at": B.utc_now(),
+        "by": B.os_user(),
+        "by_uid": B.os_uid(),
+        "error": error,
+    }
+    B.write_json_atomic(approved_path, current)
+
+
+def mark_uncertain(data: Path, approved_path: Path, action_id: str, reason: str, **fields) -> None:
+    write_approved_state(data, approved_path, action_id, "uncertain", reason)
+    B.append_audit(data, "action_execution_unverified", id=action_id, error=reason, **fields)
+
+
+def run_json_command(command: list[str], env: dict, timeout: int) -> tuple[dict | None, str]:
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        return None, f"timed out after {timeout}s"
+    except OSError as exc:
+        return None, f"could not start: {exc}"
+    if result.returncode != 0:
+        detail = result.stderr.strip()[-1000:]
+        return None, f"exit {result.returncode}" + (f": {detail}" if detail else "")
+    try:
+        parsed = json.loads(result.stdout.strip() or "{}")
+    except json.JSONDecodeError as exc:
+        return None, f"stdout was not valid JSON: {exc}"
+    if not isinstance(parsed, dict):
+        return None, "stdout JSON must be an object"
+    return parsed, ""
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="execute-action", description="Execute an approved Action Request.")
     parser.add_argument("action_id")
     args = parser.parse_args(argv)
+    if os.environ.get("BIZ_SANDBOXED") == "1":
+        print("Execution must run outside the agent sandbox, from a founder OS terminal.", file=sys.stderr)
+        return 2
     data = B.data_dir()
     if not data.is_dir():
         print(f"Data root missing: {data}. Run `just init-data`.", file=sys.stderr)
         return 1
-    policy, approvers = load_approvers(data)
+    policy = B.read_json(data / "config" / "policy.json", {}) or {}
+    if not B.approver_allowed(policy):
+        print(
+            f"Execution requires an authorized founder OS account (current: {B.os_user()} uid {B.os_uid()}).",
+            file=sys.stderr,
+        )
+        return 2
     approved_path = data / "actions" / "approved" / f"{args.action_id}.json"
 
     with B.file_lock(data / ".locks" / "actions.lock"):
@@ -41,58 +88,121 @@ def main(argv: list[str]) -> int:
             return 1
         needed = B.required_approvals(action, policy)
         distinct = {
-            str(a.get("approver"))
+            B.approval_key(a)
             for a in action.get("approvals", [])
-            if a.get("digest") == action.get("digest") and str(a.get("approver")) in approvers
+            if a.get("digest") == action.get("digest") and B.approval_authorized(policy, a)
         }
         if len(distinct) < needed:
             print(f"Action {args.action_id} lacks required approvals ({len(distinct)}/{needed}).", file=sys.stderr)
             return 1
+        ok, reason = B.validate_contact_guard(data, action)
+        if not ok:
+            print(f"Contact re-check failed: {reason}", file=sys.stderr)
+            return 1
 
-        adapters = B.read_json(data / "config" / "adapters.json", {}) or {}
-        adapter = (adapters.get("actions") or {}).get(action["kind"])
-        if not adapter or not adapter.get("command"):
+        adapter = action.get("adapter")
+        bound_sha = str(action.get("adapter_sha256", "")).strip()
+        if not isinstance(adapter, dict) or not bound_sha or B.adapter_digest(adapter) != bound_sha:
+            print("Bound adapter snapshot is missing or modified. Refusing to execute.", file=sys.stderr)
+            return 1
+        current_adapter = B.get_adapter(data, str(action.get("kind", "")))
+        if not current_adapter or B.adapter_digest(current_adapter) != bound_sha:
             print(
-                f"No approved adapter configured for kind '{action['kind']}'. "
-                f"Action remains approved and was NOT executed. Configure config/adapters.json after approval.",
+                "Adapter configuration changed since approval. Refusing to execute; "
+                "re-propose and re-approve the action.",
+                file=sys.stderr,
+            )
+            return 1
+        command_spec = adapter.get("command")
+        verify_spec = adapter.get("verify_command")
+        if (
+            not isinstance(command_spec, list)
+            or not command_spec
+            or not isinstance(verify_spec, list)
+            or not verify_spec
+        ):
+            print("Bound adapter lacks command or verify_command. Refusing to execute.", file=sys.stderr)
+            return 1
+        if action.get("execution_state") == "uncertain":
+            print(
+                "Action has an unresolved uncertain prior attempt. Reconcile external state before retrying; "
+                "refusing to risk a duplicate external action.",
                 file=sys.stderr,
             )
             return 2
-        command = [str(part).replace("{action_file}", str(approved_path)) for part in adapter["command"]]
+        if action.get("execution_state") == "started":
+            print("Action shows an interrupted execution attempt. Reconcile before retrying.", file=sys.stderr)
+            return 2
+
+        action["execution_state"] = "started"
+        action["last_attempt"] = {"at": B.utc_now(), "by": B.os_user(), "by_uid": B.os_uid(), "error": ""}
+        B.write_json_atomic(approved_path, action)
+        B.append_audit(data, "action_execution_started", id=args.action_id, digest=action["digest"], adapter_sha256=bound_sha)
+
+        command = [str(part).replace("{action_file}", str(approved_path)) for part in command_spec]
         timeout = int(adapter.get("timeout_seconds", 120))
-
-        try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            B.append_audit(data, "action_execution_unverified", id=args.action_id, error="adapter timed out")
-            print(f"Adapter timed out after {timeout}s; action remains approved and outcome is unverified.", file=sys.stderr)
+        env = os.environ.copy()
+        env["BIZ_ACTION_ID"] = args.action_id
+        env["BIZ_IDEMPOTENCY_KEY"] = args.action_id
+        env["BIZ_ADAPTER_SHA256"] = bound_sha
+        parsed, error = run_json_command(command, env, timeout)
+        if error:
+            if error.startswith("could not start"):
+                write_approved_state(data, approved_path, args.action_id, "approved", error)
+                B.append_audit(data, "action_execution_failed", id=args.action_id, error=error)
+                print(f"Adapter {error}; action remains approved and was not executed.", file=sys.stderr)
+                return 1
+            mark_uncertain(data, approved_path, args.action_id, f"adapter {error}")
+            print(f"Adapter {error}; outcome is uncertain and action must be reconciled before retry.", file=sys.stderr)
             return 1
-        except OSError as exc:
-            B.append_audit(data, "action_execution_failed", id=args.action_id, error=str(exc))
-            print(f"Adapter could not start: {exc}; action remains approved.", file=sys.stderr)
-            return 1
-
-        if result.returncode != 0:
-            B.append_audit(
-                data,
-                "action_execution_failed",
-                id=args.action_id,
-                returncode=result.returncode,
-                stderr=result.stderr[-1000:],
+        assert parsed is not None
+        external_id = str(parsed.get("external_id", "")).strip()
+        if parsed.get("verified") is not True or not external_id:
+            mark_uncertain(data, approved_path, args.action_id, "adapter result lacked verified=true and external_id", result=parsed)
+            print(
+                'Adapter did not confirm verification (need {"verified": true, "external_id": "..."}); '
+                "outcome is uncertain and action must be reconciled before retry.",
+                file=sys.stderr,
             )
-            print(f"Adapter failed (exit {result.returncode}); action remains approved.", file=sys.stderr)
-            if result.stderr:
-                print(result.stderr[-1000:], file=sys.stderr)
             return 1
-        try:
-            parsed = json.loads(result.stdout.strip() or "{}")
-        except json.JSONDecodeError as exc:
-            B.append_audit(data, "action_execution_failed", id=args.action_id, error=f"adapter stdout not JSON: {exc}")
-            print(f"Adapter output was not valid JSON: {exc}", file=sys.stderr)
+
+        with tempfile.TemporaryDirectory(prefix="biz-verify-") as tmp:
+            receipt_file = Path(tmp) / "receipt.json"
+            B.write_json_atomic(
+                receipt_file,
+                {
+                    "action_id": args.action_id,
+                    "external_id": external_id,
+                    "adapter_sha256": bound_sha,
+                    "result": parsed,
+                },
+            )
+            verify_command = [
+                str(part).replace("{action_file}", str(approved_path)).replace("{receipt_file}", str(receipt_file))
+                for part in verify_spec
+            ]
+            verified, verify_error = run_json_command(
+                verify_command, env, int(adapter.get("verify_timeout_seconds", timeout))
+            )
+        if verify_error:
+            mark_uncertain(data, approved_path, args.action_id, f"verification {verify_error}", result=parsed)
+            print(f"Verification {verify_error}; outcome is uncertain and action must be reconciled before retry.", file=sys.stderr)
             return 1
-        if not isinstance(parsed, dict) or parsed.get("verified") is not True:
-            B.append_audit(data, "action_execution_unverified", id=args.action_id, result=parsed)
-            print("Adapter did not confirm verification (need {\"verified\": true}); action remains approved.", file=sys.stderr)
+        assert verified is not None
+        if verified.get("verified") is not True or str(verified.get("external_id", "")).strip() != external_id:
+            mark_uncertain(
+                data,
+                approved_path,
+                args.action_id,
+                "verification did not confirm matching external_id",
+                result=parsed,
+                verification=verified,
+            )
+            print(
+                "Verification did not confirm the external outcome with a matching external_id; "
+                "action must be reconciled before retry.",
+                file=sys.stderr,
+            )
             return 1
 
         current = B.read_json(approved_path, None)
@@ -101,16 +211,33 @@ def main(argv: list[str]) -> int:
             print("Action changed during execution; receipt not recorded. Reconcile before retrying.", file=sys.stderr)
             return 1
         current["status"] = "executed"
-        current["receipt"] = {
+        current["execution_state"] = "verified"
+        current.pop("last_attempt", None)
+        receipt = {
             "executed_at": B.utc_now(),
             "executed_by": B.os_user(),
+            "executed_by_uid": B.os_uid(),
             "adapter_kind": current["kind"],
+            "adapter_sha256": bound_sha,
+            "idempotency_key": args.action_id,
+            "external_id": external_id,
             "result": parsed,
+            "verification": verified,
         }
+        current["receipt"] = receipt
         target = data / "actions" / "executed" / f"{args.action_id}.json"
         B.write_json_atomic(target, current)
         approved_path.unlink()
-        B.append_audit(data, "action_executed", id=args.action_id, digest=current["digest"], result=parsed)
+        B.append_audit(
+            data,
+            "action_executed",
+            id=args.action_id,
+            digest=current["digest"],
+            adapter_sha256=bound_sha,
+            external_id=external_id,
+            result=parsed,
+            verification=verified,
+        )
     print(f"Executed {args.action_id}. Receipt recorded in actions/executed/{args.action_id}.json")
     print(json.dumps(parsed, sort_keys=True))
     return 0

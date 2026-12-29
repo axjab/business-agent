@@ -5,10 +5,10 @@ from __future__ import annotations
 import contextlib
 import datetime as _dt
 import fcntl
-import getpass
 import hashlib
 import json
 import os
+import pwd
 import re
 import tempfile
 from pathlib import Path
@@ -26,11 +26,37 @@ def data_dir() -> Path:
 
 
 def actor() -> str:
-    return (os.environ.get("BIZ_ACTOR") or getpass.getuser()).strip()
+    return (os.environ.get("BIZ_ACTOR") or os_user()).strip()
+
+
+def os_uid() -> int:
+    """Return the real effective UID; never derive identity from environment variables."""
+    return os.geteuid()
 
 
 def os_user() -> str:
-    return getpass.getuser().strip()
+    """Resolve the effective UID through the OS account database."""
+    try:
+        return pwd.getpwuid(os.geteuid()).pw_name.strip()
+    except KeyError:
+        return f"uid-{os.geteuid()}"
+
+
+def approver_allowed(policy: dict, uid: int | None = None, user: str | None = None) -> bool:
+    """Check a numeric UID or passwd-resolved username against policy approvers."""
+    if uid is None:
+        uid = os_uid()
+    if user is None:
+        user = os_user()
+    approvers = policy.get("approvers", []) if isinstance(policy, dict) else []
+    if not isinstance(approvers, list):
+        return False
+    keys = {
+        str(item).strip()
+        for item in approvers
+        if not isinstance(item, bool) and str(item).strip()
+    }
+    return str(uid) in keys or user in keys
 
 
 def utc_now() -> str:
@@ -284,6 +310,78 @@ def jsonl_append(path: Path, record: dict) -> dict:
     return payload
 
 
+def truthy(value) -> bool:
+    return value is True or str(value).strip().lower() in ("true", "yes", "1")
+
+
+def validate_contact_guard(data: Path, action: dict) -> tuple[bool, str]:
+    """Re-check contact existence, do-not-contact, consent and target-email match."""
+    kind = str(action.get("kind", ""))
+    contact_id = str(action.get("contact", "")).strip()
+    target = str(action.get("target", "")).strip()
+    if not contact_id:
+        if kind == "send_email":
+            return False, "send_email requires a --contact record with email and consent_basis"
+        return True, ""
+    found = find_record(data, contact_id)
+    if not found:
+        return False, f"contact record not found: {contact_id}"
+    _, meta, _, _ = found
+    if truthy(meta.get("do_not_contact", False)):
+        return False, f"Contact {contact_id} is marked do_not_contact; refusing outreach."
+    email = str(meta.get("email", "")).strip()
+    if kind == "send_email":
+        if not email:
+            return False, f"Contact {contact_id} has no email; target cannot be verified."
+        if not target:
+            return False, f"send_email requires --target matching contact {contact_id} email {email}."
+        if target.lower() != email.lower():
+            return False, f"target '{target}' does not match contact {contact_id} email '{email}'."
+        if not str(meta.get("consent_basis", "")).strip():
+            return False, f"Contact {contact_id} has no consent_basis recorded for email outreach."
+    elif target and email and target.lower() != email.lower():
+        return False, f"target '{target}' does not match contact {contact_id} email '{email}'."
+    return True, ""
+
+
+def adapter_digest(adapter: dict) -> str:
+    return sha256_text(canonical_json(adapter))
+
+
+def get_adapter(data: Path, kind: str) -> dict | None:
+    """Return a complete adapter config (command + separate verify_command) or None."""
+    adapters = read_json(data / "config" / "adapters.json", {}) or {}
+    actions = adapters.get("actions") if isinstance(adapters, dict) else {}
+    adapter = actions.get(kind) if isinstance(actions, dict) else None
+    if not isinstance(adapter, dict):
+        return None
+    command = adapter.get("command")
+    verify = adapter.get("verify_command")
+    if not isinstance(command, list) or not command or not all(isinstance(p, str) and p for p in command):
+        return None
+    if not isinstance(verify, list) or not verify or not all(isinstance(p, str) and p for p in verify):
+        return None
+    return adapter
+
+
+def approval_key(approval: dict) -> str:
+    uid = approval.get("approver_uid")
+    if uid is not None and str(uid).strip():
+        return f"uid:{uid}"
+    return f"user:{approval.get('approver', '')}"
+
+
+def approval_authorized(policy: dict, approval: dict) -> bool:
+    approvers = policy.get("approvers", []) if isinstance(policy, dict) else []
+    if not isinstance(approvers, list):
+        return False
+    keys = {str(item).strip() for item in approvers if not isinstance(item, bool) and str(item).strip()}
+    uid = approval.get("approver_uid")
+    if uid is not None and str(uid).strip() in keys:
+        return True
+    return str(approval.get("approver", "")).strip() in keys
+
+
 def action_digest(action: dict) -> str:
     payload = {
         "kind": action.get("kind", ""),
@@ -293,6 +391,7 @@ def action_digest(action: dict) -> str:
         "amount_cad": action.get("amount_cad", None),
         "contact": action.get("contact", ""),
         "data_classes": action.get("data_classes", []),
+        "adapter_sha256": action.get("adapter_sha256", ""),
     }
     return sha256_text(canonical_json(payload))
 

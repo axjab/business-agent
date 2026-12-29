@@ -62,17 +62,29 @@ def main(argv: list[str]) -> int:
         return 1
 
     contact_id = args.contact.strip()
-    if contact_id:
+    target = args.target.strip()
+    if args.kind == "send_email" and not contact_id:
+        print("send_email requires --contact (a contact record with email and consent_basis).", file=sys.stderr)
+        return 2
+    if contact_id and args.kind == "send_email" and not target:
         found = B.find_record(data, contact_id)
-        if not found:
-            print(f"Contact record not found: {contact_id}", file=sys.stderr)
-            return 1
-        _, meta, _, _ = found
-        flag = meta.get("do_not_contact", False)
-        if flag is True or str(flag).strip().lower() in ("true", "yes", "1"):
-            print(f"Contact {contact_id} is marked do_not_contact; refusing to prepare outreach.", file=sys.stderr)
-            return 1
+        if found and str(found[1].get("email", "")).strip():
+            target = str(found[1]["email"]).strip()
+    guard_action = {"kind": args.kind, "contact": contact_id, "target": target}
+    ok, reason = B.validate_contact_guard(data, guard_action)
+    if not ok:
+        print(reason, file=sys.stderr)
+        return 1
 
+    adapter = B.get_adapter(data, args.kind)
+    if not adapter:
+        print(
+            f"No complete adapter configured for kind '{args.kind}'. Configure command and "
+            "verify_command in config/adapters.json before preparing an Action Request.",
+            file=sys.stderr,
+        )
+        return 2
+    adapter_sha = B.adapter_digest(adapter)
     classes = sorted(set(args.data_class)) or ["internal"]
     with B.file_lock(data / ".locks" / "actions.lock"):
         max_num = 0
@@ -88,11 +100,13 @@ def main(argv: list[str]) -> int:
             "id": aid,
             "kind": args.kind,
             "summary": args.summary.strip(),
-            "target": args.target.strip(),
+            "target": target,
             "content": content,
             "amount_cad": args.amount_cad,
             "contact": contact_id,
             "data_classes": classes,
+            "adapter": adapter,
+            "adapter_sha256": adapter_sha,
             "proposed_by": B.actor(),
             "proposed_at": now,
             "status": "pending",

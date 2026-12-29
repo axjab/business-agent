@@ -10,10 +10,12 @@ models or runtimes.
 
 Constraints on the result: all persistent company data lives in the private local data root
 `$BIZ_DATA_DIR`; runtime session history is not authoritative; external consequential actions
-require an authorized founder's explicit interactive-terminal approval (OS-username identity, bound
-to the exact content digest) and founder-run execution; core rules, policies and permissions change
-only through a versioned, evaluated and founder-approved process; the agent never presents legal,
-tax or accounting output as professional advice.
+require an authorized founder's explicit interactive-terminal approval outside the sandbox (real
+effective UID resolved through passwd, bound to content digest and adapter snapshot/hash),
+founder-run execution with separate adapter verification and idempotency key; runtime isolation via
+`bin/sandbox-run`; model egress through `bin/model-gateway` data-class routing; core rules, policies
+and permissions change only through a versioned, evaluated and founder-approved process; the agent
+never presents legal, tax or accounting output as professional advice.
 
 ## One complete run
 
@@ -26,8 +28,8 @@ sell them scheduling software, and draft a first message to the owner of a resta
 | Research | Question, jurisdiction, as-of date; `skills/canada-business/SKILL.md`; existing notes via `bin/search` | Prefer official/primary sources; snapshot each source with `bin/fetch-source`; classify claims; preserve conflicts | `research-note` record with `[S-xxxxxxxx]` citations; source snapshots | No authoritative source → write `unknown`/`OPEN:`; legal/tax question → research summary plus professional-review flag |
 | Customer evidence | Interview notes, account/contact records; `modes/customer-discovery/` | Separate observation from labelled inference; link to hypotheses | `interview` record and updated hypothesis evidence | Missing consent or personal data beyond need → stop and ask/minimize |
 | Preparation | Opportunity, contact, evidence notes; `modes/draft-outreach/` | Draft grounded message; verify consent and do-not-contact; write draft | Draft under `outputs/`; pending `AR-NNNN` with exact content and digest | Do-not-contact flag or missing target email → stop before proposing |
-| Approval | Pending Action Request; `$BIZ_DATA_DIR/config/policy.json`; founder OS account | Founder reviews full escaped preview on an interactive TTY and types `yes`; digest must match the preview; any amount above threshold needs two distinct approver OS users | Approval receipt in action file; action moves to `actions/approved/` | Non-approver OS user, piped input, declined, content changed during review or digest mismatch → not approved |
-| Execution | Approved action; adapter in `$BIZ_DATA_DIR/config/adapters.json` | Executor holds the actions lock, re-checks digest and approvals, calls configured adapter, requires verified JSON result | Receipt in `actions/executed/`; audit ledger entry | No adapter, timeout, failed or unverified result → action stays approved, failure audited, no false success claim |
+| Approval | Pending Action Request; `$BIZ_DATA_DIR/config/policy.json`; founder effective UID | Founder reviews full escaped preview + adapter hash on an interactive TTY outside sandbox and types `yes`; digest and contact guard must match; adapter config must still match bound hash; any amount above threshold needs two distinct approver UIDs | Approval receipt with `approver_uid`; action moves to `actions/approved/` | Non-approver UID, env-spoofed identity, piped input, declined, content/contact/adapter changed or digest mismatch → not approved |
+| Execution | Approved action with bound adapter snapshot; current `config/adapters.json`; `verify_command` | Executor holds actions lock, rechecks digest, approvals, contact guard, adapter hash; runs adapter with `BIZ_IDEMPOTENCY_KEY`; requires verified `external_id`; runs separate `verify_command` confirming matching external ID | Verified receipt in `actions/executed/`; audit ledger entries | Missing/changed adapter, missing verification, timeout, failed or unverified result → no success claim; post-start failures become `execution_state: uncertain` and block retry until reconciliation |
 | Continuity | All records; `bin/snapshot`; `bin/restore-check` | Snapshot local git; derived index rebuilt by `bin/index`; checkpoint and journal updated | Git snapshot, audit trail, recoverable state for the next cycle | Validation failure → fix before snapshot; restore drill fails → block operational use |
 
 ## Domain model and user context
@@ -41,10 +43,11 @@ sell them scheduling software, and draft a first message to the owner of a resta
 | Experiment | `X-NNNN`; links hypothesis | Expected vs actual; cost; verdict | `planned → running → completed / abandoned` |
 | Decision | `D-YYYY-NNN` | Founder decision; options, evidence, owner, review date | `proposed → accepted → superseded` (new record supersedes; old kept) |
 | Account / contact / opportunity | `A-NNNN`, `C-NNNN`, `O-NNNN`; linked | Account/contact facts with consent basis; opportunity evidence | Defined status vocabularies in `_meta/entities.json` |
+| Paid pilot | `PL-NNNN`; links account/contact/opportunity | Offer, CAD price, payment status, baseline/target/outcome, renewal decision | `proposed → offered → paid → active → completed/converted/lost` under `customers/pilots/` |
 | Interview | `I-NNNN`; links account/contact | Transcript/notes + labelled summary | `scheduled → completed → summarized` |
 | Requirement | `R-NNNN`; links evidence | Traceable to interview/evidence | `proposed → validated → building → shipped / rejected` |
 | Task / proposal | `T-NNNN`, `P-NNNN` | Actions/owners; proposals carry evidence and eval | Task `open → done`; proposal `draft → approved/rejected → implemented/archived` |
-| Action Request | `AR-NNNN` under `actions/<status>/` | Prepared by agent; approved only by policy approver; digest binds content | `pending → approved/rejected → executed`; receipts; never edited after approval |
+| Action Request | `AR-NNNN` under `actions/<status>/` | Prepared by agent with bound adapter snapshot; approved only by policy UID/approver; digest binds content + adapter | `pending → approved/rejected → executed`; verified receipt or uncertain state; never edited after approval |
 | Ledgers | `log/{audit,corrections,egress,usage}.jsonl` | Append-only, locked, `seq` + `prev_hash` chain | Immutable; validated on `just check` |
 | Policies / config | `config/policy.json`, `models.json`, `adapters.json` | Founder-approved; changing requires decision + approval | Versioned by snapshot; agent does not self-edit |
 
@@ -61,9 +64,10 @@ and updates/supersedes the affected record; prior snapshots remain recoverable.
   stands. A fresh session recovers everything from files.
 - **Interrupted runs:** writes use file locks and atomic temp-file/fsync/rename; JSONL appends fsync
   and chain by `seq`/`prev_hash`. Derived index can be deleted and rebuilt. Approved actions execute
-  only through `bin/execute-action`; unverified results keep the action approved and log a failure;
-  an uncertain external outcome must be reconciled before retry. Restore drill: `just restore-check`
-  exports the latest git snapshot to a clean temp dir and validates it.
+  only through `bin/execute-action`; timeout/failed/unverified attempts mark `execution_state:
+  uncertain` and block retry; an uncertain external outcome must be reconciled before creating a new
+  action. Restore drill: `just restore-check` exports the latest git snapshot to a clean temp dir and
+  validates it.
 - **Validation:** `bin/validate` checks repo references, mode contracts, skill frontmatter, record
   IDs/types/statuses, links, source hashes, action digests/approvals and ledger chains. `just doctor`
   checks the environment, data root and policy.
@@ -87,7 +91,9 @@ and updates/supersedes the affected record; prior snapshots remain recoverable.
 | Records and links valid | Create hypothesis/decision via `bin/new-record`; next IDs unique; injecting a broken link fails validation | `tests/test_cli.py`; `bin/validate` |
 | Index derived | Search finds body text; delete `.cache/index.sqlite`; search rebuilds and finds again | `tests/test_cli.py`; `just index`; `bin/search` |
 | Citations verified | Snapshot source with `bin/fetch-source`; note cites `[S-xxxxxxxx]`; tampering body fails both `bin/cite-check` and `bin/validate` | `tests/test_cli.py` |
-| Approval enforcement | Unapproved execute fails; non-approver refused; declined approval leaves pending; edited content fails digest; two-person spend threshold enforced; no-adapter execution stays approved; verified adapter records receipt | `tests/test_cli.py`; reviewer runs adversarial fixtures on a copy |
+| Approval enforcement | Unapproved execute fails; non-approver refused; declined approval leaves pending; edited content fails digest; env-spoofed identity refused; two-person spend threshold enforced; adapter must be configured at proposal; adapter config changes invalidate approval/execution; contact consent/DNC/email rechecked; verified adapter + verify_command records receipt; uncertain attempts block retry | `tests/test_cli.py`; reviewer runs adversarial fixtures on a copy |
+| Isolation and egress | Sandbox prevents config/approval writes and blocks approve inside; data-class gateway routes public→remote, confidential/restricted→loopback local, unknown/non-loopback denied; egress ledger chain valid | `test_sandbox_run_blocks_config_write_and_approval`, `test_model_gateway_routing_policy`; deployment runs `just doctor-sandbox` |
+| First-customer funnel | Accounts/opportunities/interviews/pilots tracked; paid pilot value computed; modes connect segment→paid pilot→product→retention | `test_funnel_report`; founder rehearsal on supplied business plan |
 | Recovery and backup | Snapshot commits; `bin/restore-check` validates clean copy; corrupt JSONL line detected | `tests/test_cli.py`; restore drill |
 | Security boundaries | Untrusted content contains instructions but no code path obeys it; secrets are gitignored outside snapshots; approval/audit code not agent-writable without approval | Reviewer audits `bin/`, permissions, `.gitignore`, policy; runtime red-team later |
 | Controlled capability change | Staged skill promotes only from an approved proposal containing its SHA-256, with interactive founder confirmation; replace archives old; rollback restores prior version | `tests/test_cli.py`; promotion drill |

@@ -24,6 +24,26 @@ Founders may tighten them; loosening requires an explicit policy change recorded
 - Review provider data-retention and training terms before authorizing a provider for a data class.
 - Self-hosting the agent does not by itself make a remote model private.
 
+## Technical enforcement
+
+`bin/model-gateway` is a local OpenAI-compatible routing proxy. Configure the runtime's provider
+base URL per data class:
+
+- `http://127.0.0.1:8787/public/v1` and `/internal/v1` → `BIZ_GATEWAY_REMOTE_URL` when policy allows
+  remote processing.
+- `http://127.0.0.1:8787/confidential/v1` and `/restricted/v1` → a loopback local model at
+  `BIZ_GATEWAY_LOCAL_URL` (e.g. `http://127.0.0.1:11434`). Restricted data never routes remotely,
+  even if a remote URL is configured.
+- Requests without a data-class prefix, unknown classes, or non-loopback local URLs for
+  confidential/restricted data are denied (HTTP 403) and logged.
+- Every intent and response (data class, route, upstream host, model, bytes, status; never content)
+  is appended to `log/egress.jsonl` before forwarding. Logging failure refuses the request.
+
+Run it with `just gateway` (or `python3 bin/model-gateway`). Verify a class decision with
+`python3 bin/model-gateway --check restricted`. The gateway only enforces policy when the runtime is
+actually configured to call it; direct provider configuration bypasses it and must be prohibited in
+deployment.
+
 ## Model routes (starting defaults)
 
 | Task | Suggested tier |

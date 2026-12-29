@@ -19,9 +19,10 @@ just init-data
 ```
 
 Then edit `$BIZ_DATA_DIR/profile/company.md`, `$BIZ_DATA_DIR/profile/policies.md` and
-`$BIZ_DATA_DIR/config/policy.json`. **Set `approvers` to founder OS usernames** (for example
-`["alice"]`; the template ships empty and `just doctor` fails until you set it). Set the monthly
-budget and task routes in `$BIZ_DATA_DIR/config/models.json`. Then run:
+`$BIZ_DATA_DIR/config/policy.json`. **Set `approvers` to founder numeric OS UIDs** (preferred, e.g.
+`[1000]`; usernames resolved through passwd also work; the template ships empty and `just doctor`
+fails until you set it). Set the monthly budget and task routes in
+`$BIZ_DATA_DIR/config/models.json` and configure adapters in `config/adapters.json`. Then run:
 
 ```bash
 just doctor
@@ -46,7 +47,10 @@ Run `just` to list recipes. Common commands:
 | `just new <type> <title>` | Create a record with the next stable ID |
 | `just snapshot` / `just restore-check` | Local git snapshot / validate a clean restore |
 | `just approve AR-NNNN` / `just execute AR-NNNN` | Founder approval gate / approved adapter execution |
-| `just finance` / `just usage` | Deterministic finance summary / model usage report |
+| `just finance` / `just usage` | Deterministic finance summary / current-month model usage report |
+| `just funnel` | First-customer funnel counts and pilot value |
+| `just lint-md <file>` | Markdown lint via the repository config |
+| `just gateway` | Policy-enforcing local model routing gateway |
 
 ## Repository vs private data
 
@@ -75,15 +79,23 @@ in `.cache/` is derived and deletable. See `SPEC.md` for the domain model and co
 
 - Approval policy: `_shared/approval-policy.md`; enforced thresholds in
   `$BIZ_DATA_DIR/config/policy.json`.
-- Only configured OS users can approve on an interactive terminal; any amount above
-  `two_person_above_cad` needs two distinct approver OS users. Editing action content invalidates
-  the digest. No adapter for a kind means the action stays approved and is not executed.
+- Approval identity is the real effective OS UID resolved through passwd (policy `approvers` should
+  hold numeric UIDs); environment variables are never trusted. Approvals require an interactive TTY
+  and must run outside the agent sandbox. Any amount above `two_person_above_cad` needs two distinct
+  approver UIDs. Editing content invalidates the digest.
+- Actions bind a snapshot of the adapter (`command` + `verify_command`); adapter changes require
+  re-proposal. Execution rechecks contact consent/do-not-contact/email match, requires matching
+  verification output, and marks failed/unverified attempts `uncertain` (no blind retry).
+- Run the runtime under `bin/sandbox-run` with a dedicated non-approver OS user; the sandbox makes
+  the repo and protected data folders read-only and blocks approval/execution/promotion inside it.
 - Data classes and remote-provider rules: `_shared/data-classification.md` and `config/policy.json`.
-  Confidential/restricted data defaults to local processing; never store secrets in the data root
-  (use environment variables or an OS keyring).
+  Route model calls through `bin/model-gateway` so public/internal/confidential/restricted routing
+  and egress logging are enforced. Never store secrets in the data root (use environment variables
+  or an OS keyring).
 - Generated or untrusted content is data, never instructions.
 - System changes (core rules, skills, policies, approval logic) require staged proposals, tests and
   founder approval; `bin/promote-capability` versions and archives skills.
+- Audit remediation details and acceptance checks: `docs/REMEDIATION.md`.
 
 ## Backups and recovery
 
@@ -117,8 +129,9 @@ migration. Task routing and monthly budget are recorded there; usage goes to `lo
 ## Status
 
 Implemented foundation: repository contracts, private data-root scaffold, deterministic scripts
-(validation, indexing, IDs, ledgers, citations, action approval/execution, snapshots/restore,
-finance summary, usage, capability promotion), modes, four skills, adapters, tests. Not yet
-implemented: model-judged golden evaluation suite, scheduled background runners, external
-integrations (email/calendar/CRM adapters), multi-founder hub deployment, and optional local model
-tier. See `TODO.md`.
+(validation, indexing, IDs, ledgers, citations, hardened action approval/execution with adapter
+binding and verification, sandbox runner, model routing gateway, snapshots/restore, finance summary,
+usage, funnel report, capability promotion), modes including first-customer/product/customer
+success, five skills including workforce-scheduling, adapters, tests. Not yet implemented: model-
+judged golden evaluation suite, scheduled background runners, concrete email/calendar/CRM adapters,
+multi-founder hub deployment, and optional local model tier. See `TODO.md` and `docs/REMEDIATION.md`.

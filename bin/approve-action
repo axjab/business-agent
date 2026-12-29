@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -22,6 +23,9 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="approve-action", description="Approve a pending Action Request.")
     parser.add_argument("action_id")
     args = parser.parse_args(argv)
+    if os.environ.get("BIZ_SANDBOXED") == "1":
+        print("Approval must run outside the agent sandbox, from a founder OS terminal.", file=sys.stderr)
+        return 2
     data = B.data_dir()
     if not data.is_dir():
         print(f"Data root missing: {data}. Run `just init-data`.", file=sys.stderr)
@@ -29,8 +33,12 @@ def main(argv: list[str]) -> int:
     policy = B.read_json(data / "config" / "policy.json", {})
     approvers = [str(a) for a in policy.get("approvers", [])]
     approver = B.os_user()
-    if approver not in approvers:
-        print(f"OS user '{approver}' is not an authorized approver ({', '.join(approvers)}).", file=sys.stderr)
+    approver_uid = B.os_uid()
+    if not B.approver_allowed(policy, uid=approver_uid, user=approver):
+        print(
+            f"OS user '{approver}' (uid {approver_uid}) is not an authorized approver ({', '.join(approvers)}).",
+            file=sys.stderr,
+        )
         return 2
 
     pending = data / "actions" / "pending" / f"{args.action_id}.json"
@@ -44,6 +52,23 @@ def main(argv: list[str]) -> int:
     if action.get("digest") != B.action_digest(action):
         print("Digest mismatch: action content was modified after proposal. Refusing.", file=sys.stderr)
         return 1
+    ok, reason = B.validate_contact_guard(data, action)
+    if not ok:
+        print(f"Contact re-check failed: {reason}", file=sys.stderr)
+        return 1
+    bound_adapter = action.get("adapter")
+    bound_sha = str(action.get("adapter_sha256", "")).strip()
+    if not isinstance(bound_adapter, dict) or B.adapter_digest(bound_adapter) != bound_sha:
+        print("Action adapter snapshot is missing or was modified. Refusing.", file=sys.stderr)
+        return 1
+    current_adapter = B.get_adapter(data, str(action.get("kind", "")))
+    if not current_adapter or B.adapter_digest(current_adapter) != bound_sha:
+        print(
+            "Adapter configuration changed since the action was proposed. "
+            "Re-propose the action after the founder updates config/adapters.json.",
+            file=sys.stderr,
+        )
+        return 1
 
     shown_digest = action.get("digest")
     print("Action Request preview")
@@ -54,6 +79,8 @@ def main(argv: list[str]) -> int:
     print(f"  Amount CAD:  {action.get('amount_cad')}")
     print(f"  Data class:  {', '.join(action.get('data_classes', []))}")
     print(f"  Contact:     {action.get('contact') or '-'}")
+    print(f"  Adapter sha: {bound_sha}")
+    print(f"  Adapter cmd: {safe_display(' '.join(str(p) for p in bound_adapter.get('command', [])))}")
     print(f"  Digest:      {shown_digest}")
     content = safe_display(str(action.get("content", "")))
     print("  Content (full; control characters escaped):")
@@ -82,19 +109,34 @@ def main(argv: list[str]) -> int:
             print("Action content changed during review (digest differs from preview). Refusing.", file=sys.stderr)
             return 1
         approvals = list(action.get("approvals", []))
-        if any(str(a.get("approver")) == approver for a in approvals):
+        current_key = f"uid:{approver_uid}"
+        if any(B.approval_key(a) == current_key or str(a.get("approver")) == approver for a in approvals):
             print(f"Approver '{approver}' already approved {args.action_id}.", file=sys.stderr)
             return 1
-        approvals.append({"approver": approver, "at": B.utc_now(), "digest": action["digest"]})
+        approvals.append(
+            {
+                "approver": approver,
+                "approver_uid": approver_uid,
+                "at": B.utc_now(),
+                "digest": action["digest"],
+            }
+        )
         action["approvals"] = approvals
         needed = B.required_approvals(action, policy)
-        distinct = {str(a.get("approver")) for a in approvals if a.get("digest") == action["digest"]}
+        distinct = {B.approval_key(a) for a in approvals if a.get("digest") == action["digest"]}
         if len(distinct) >= needed:
             action["status"] = "approved"
             target = data / "actions" / "approved" / f"{args.action_id}.json"
             B.write_json_atomic(target, action)
             pending.unlink()
-            B.append_audit(data, "action_approved", id=args.action_id, digest=action["digest"], approvers=sorted(distinct))
+            B.append_audit(
+                data,
+                "action_approved",
+                id=args.action_id,
+                digest=action["digest"],
+                approvers=sorted(distinct),
+                approver_uids=sorted({a.get("approver_uid") for a in approvals if a.get("digest") == action["digest"]}),
+            )
             print(f"Approved {args.action_id} ({len(distinct)}/{needed}). Moved to actions/approved/.")
         else:
             B.write_json_atomic(pending, action)

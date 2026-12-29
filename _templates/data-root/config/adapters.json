@@ -1,5 +1,5 @@
 {
   "version": 1,
   "actions": {},
-  "notes": "Each approved external action kind maps to an adapter command. Empty means fail closed. Example: {\"send_email\": {\"command\": [\"/usr/local/bin/send-email\", \"{action_file}\"]}}. Configure only after founder approval of the integration and credentials."
+  "notes": "Each approved external action kind maps to a versioned adapter with command and verify_command. Empty means fail closed. Both commands must print JSON. command: {\"verified\": true, \"external_id\": \"...\"}; verify_command receives {action_file} and {receipt_file} and must print {\"verified\": true, \"external_id\": \"<same id>\"}. Use env BIZ_IDEMPOTENCY_KEY (the action id) to prevent duplicate sends. Example: {\"send_email\": {\"version\": \"1\", \"command\": [\"/usr/local/bin/send-email\", \"{action_file}\"], \"verify_command\": [\"/usr/local/bin/verify-email\", \"{receipt_file}\"], \"timeout_seconds\": 120}}. Configure only after founder approval of the integration and credentials."
 }

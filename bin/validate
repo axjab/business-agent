@@ -14,7 +14,7 @@ LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 FENCE_RE = re.compile(r"```.*?```", re.S)
 CITATION_RE = re.compile(r"\[(S-[0-9a-f]{8})\]")
 RECORD_ID_RE = re.compile(r"^[A-Z]{1,2}-\d{4}(?:-\d{3})?$")
-REF_KEYS = ("account", "contact", "opportunity", "hypothesis", "interview", "decision")
+REF_KEYS = ("account", "contact", "opportunity", "pilot", "hypothesis", "interview", "decision", "requirement", "experiment")
 
 
 def strip_fences(text: str) -> str:
@@ -89,6 +89,15 @@ def check_data(errors: list[str], data: Path) -> tuple[int, int, int, int]:
     approvers = [str(a) for a in policy.get("approvers", [])] if isinstance(policy.get("approvers"), list) else []
     if not approvers:
         errors.append("data: policy has no approvers")
+    try:
+        adapters_cfg = B.read_json(data / "config" / "adapters.json", {}) or {}
+        configured_actions = adapters_cfg.get("actions") if isinstance(adapters_cfg, dict) else {}
+        if isinstance(configured_actions, dict):
+            for kind in configured_actions:
+                if not B.get_adapter(data, kind):
+                    errors.append(f"data: adapters.json entry '{kind}' needs command and verify_command lists")
+    except json.JSONDecodeError as exc:
+        errors.append(f"data: config/adapters.json invalid JSON: {exc}")
     classes = policy.get("data_classes", {})
     for name in ("public", "internal", "confidential", "restricted"):
         if name not in classes:
@@ -232,6 +241,16 @@ def check_data(errors: list[str], data: Path) -> tuple[int, int, int, int]:
                 errors.append(f"data: {rel} status '{action.get('status')}' does not match folder '{status}'")
             if action.get("digest") != B.action_digest(action):
                 errors.append(f"data: {rel} digest does not match content")
+            bound_adapter = action.get("adapter")
+            bound_sha = str(action.get("adapter_sha256", "")).strip()
+            if not isinstance(bound_adapter, dict) or not bound_sha or B.adapter_digest(bound_adapter) != bound_sha:
+                errors.append(f"data: {rel} missing or invalid bound adapter snapshot")
+            elif status != "executed":
+                current_adapter = B.get_adapter(data, str(action.get("kind", "")))
+                if not current_adapter:
+                    errors.append(f"data: {rel} has no current complete adapter for kind '{action.get('kind')}'")
+                elif B.adapter_digest(current_adapter) != bound_sha:
+                    errors.append(f"data: {rel} adapter configuration changed since proposal/approval; re-propose")
             contact_ref = str(action.get("contact", "")).strip()
             if contact_ref and contact_ref not in seen_ids:
                 errors.append(f"data: {rel} contact references missing record {contact_ref}")
@@ -243,18 +262,36 @@ def check_data(errors: list[str], data: Path) -> tuple[int, int, int, int]:
                     for approval in approvals:
                         if approval.get("digest") != action.get("digest"):
                             errors.append(f"data: {rel} approval digest mismatch")
-                        if str(approval.get("approver", "")) not in approvers:
+                        if not B.approval_authorized(policy, approval):
                             errors.append(f"data: {rel} approver '{approval.get('approver')}' not in policy")
                     needed = B.required_approvals(action, policy)
-                    distinct = {str(a.get("approver")) for a in approvals if a.get("digest") == action.get("digest")}
+                    distinct = {
+                        B.approval_key(a)
+                        for a in approvals
+                        if a.get("digest") == action.get("digest") and B.approval_authorized(policy, a)
+                    }
                     if len(distinct) < needed:
                         errors.append(f"data: {rel} needs {needed} distinct approver(s), has {len(distinct)}")
-                if status == "executed" and not action.get("receipt"):
-                    errors.append(f"data: {rel} executed without a receipt")
+                if status == "executed":
+                    receipt = action.get("receipt")
+                    if not isinstance(receipt, dict) or not receipt:
+                        errors.append(f"data: {rel} executed without a receipt")
+                    else:
+                        if not receipt.get("external_id"):
+                            errors.append(f"data: {rel} receipt missing external_id")
+                        if receipt.get("adapter_sha256") != bound_sha:
+                            errors.append(f"data: {rel} receipt adapter_sha256 mismatch")
+                        verification = receipt.get("verification")
+                        if not isinstance(verification, dict) or verification.get("verified") is not True:
+                            errors.append(f"data: {rel} receipt verification not confirmed")
+                        elif str(verification.get("external_id", "")).strip() != str(receipt.get("external_id", "")).strip():
+                            errors.append(f"data: {rel} receipt verification external_id mismatch")
             elif approvals:
                 for approval in approvals:
                     if approval.get("digest") != action.get("digest"):
                         errors.append(f"data: {rel} pending approval digest mismatch")
+                    if not B.approval_authorized(policy, approval):
+                        errors.append(f"data: {rel} pending approver '{approval.get('approver')}' not in policy")
 
     ledger_count = 0
     log_dir = data / "log"

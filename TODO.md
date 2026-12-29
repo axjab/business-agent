@@ -4,11 +4,13 @@ System development work only. Company tasks live in `$BIZ_DATA_DIR/operations/ta
 
 ## Checkpoint
 
-- **2026-12-28:** Foundation implemented (M1/M2 scripts, modes, skills, data-root scaffold, tests).
-  Independent review hardening applied: OS-identity + TTY approvals, approved-proposal promotion,
-  raw-byte source snapshots, citation/reference validation, stale-index rebuild, archive ID
-  continuity, snapshot validation, journal helper, richer failure audits. Next focus: runtime
-  evaluation with a real model, then multi-founder hub and external adapters.
+- **2026-12-29:** Audit remediation applied: OS UID/passwd identity (no environment trust), bound
+  adapter snapshots + hash, contact consent/DNC/target rechecks, separate verify_command and
+  uncertain-execution retry block, sandbox-run (bwrap) with read-only protected data paths and
+  sandbox approval blocks, model routing gateway with data-class policy + egress ledger, usage
+  default current month, first-customer/product-discovery/customer-success modes, paid pilot
+  records and funnel report, workforce-scheduling skill, remediation spec. Next: model-judged
+  evaluation baseline, real external adapters, multi-founder hub deployment, scheduled runs.
 
 ## Done
 
@@ -23,22 +25,30 @@ System development work only. Company tasks live in `$BIZ_DATA_DIR/operations/ta
 - [x] Runtime adapters docs and SessionStart hook; justfile command center; offline tests.
 - [x] Independent review hardening (approval TTY/OS identity, proposal-gated promotion, validation
       of citations/references, raw binary sources, snapshot validation, journal, test gaps closed).
+- [x] Audit remediation: UID/passwd approval identity, adapter binding/verification/idempotency,
+      contact rechecks, sandbox runner + doctor flag, model egress gateway, usage month default,
+      first-customer/product/customer-success workflows, pilot records, funnel report, workforce
+      scheduling skill, remediation and acceptance spec.
 
 ## Next (ordered)
 
 1. **Model-judged golden evaluation** — representative cases and rubrics for research, strategy,
-   outreach; independent reviewer protocol; record baseline scores in `evals/`.
-2. **Real workflow rehearsal** — run `modes/research/` and a revenue review with the chosen runtime
-   on real (or synthetic) data; fix context budget and instruction ambiguities found.
-3. **Multi-founder hub** — deploy data root on self-hosted Linux host, OS users/group, WireGuard/SSH,
-   actor mapping, concurrent write test, offsite encrypted backup + passphrase custody.
+   outreach, prospect qualification, pricing, interview synthesis, finance; independent reviewer
+   protocol; record baseline scores in `evals/`. Deterministic tests cover mechanics/security only.
+2. **Real workflow rehearsal** — ingest the 44-page business plan when supplied; run
+   `modes/first-customer/` with real founders to test segment → paid pilot; fix context/instruction
+   issues found.
+3. **Multi-founder hub** — deploy data root on self-hosted Linux host, dedicated non-approver runtime
+   user in `bin/sandbox-run`, numeric UID approvers, WireGuard/SSH, concurrent write test, offsite
+   encrypted backup + passphrase custody. Verify `just doctor-sandbox` inside deployment.
 4. **Scheduled internal runs** — systemd timers for weekly review reminders / source checks that
    only create reports or pending Action Requests; usage budget enforcement.
-5. **External adapters** — email/calendar/CRM integrations behind approved adapters with OAuth and
-   idempotency; approval receipts verified end to end.
+5. **External adapters** — concrete email/calendar/CRM integrations with OAuth, provider
+   idempotency using `BIZ_IDEMPOTENCY_KEY`, real `verify_command` against provider API; approval
+   receipts verified end to end. Configure runtime through `bin/model-gateway`.
 6. **Canada knowledge deepening** — jurisdiction checklists, provincial source maps, grant and
    program verification routine; professional-review templates.
-7. **Optional** — local model tier for confidential extraction, vector retrieval only if search
+7. **Optional** — local model tier behind `bin/model-gateway`, vector retrieval only if search
    measurably fails, optional web UI/approval front end.
 
 ## Rules for development

@@ -14,9 +14,12 @@ Edit the private files:
 - `$BIZ_DATA_DIR/profile/company.md` — identity, jurisdiction, stage, priorities, constraints.
 - `$BIZ_DATA_DIR/profile/policies.md` — founder roles, approval limits, data handling, professional
   review items.
-- `$BIZ_DATA_DIR/config/policy.json` — approver **OS usernames**, `two_person_above_cad`,
-  data-class routes. The template ships `approvers: []`; set real OS usernames here.
+- `$BIZ_DATA_DIR/config/policy.json` — approver **numeric OS UIDs** (preferred, e.g. `[1000]`; run
+  `id -u`) or passwd-resolved OS usernames, `two_person_above_cad`, data-class routes. The template
+  ships `approvers: []`; set real values here. Environment variables are never trusted for identity.
 - `$BIZ_DATA_DIR/config/models.json` — task routing tiers and `monthly_budget_cad`.
+- `$BIZ_DATA_DIR/config/adapters.json` — versioned adapters with `command` and `verify_command`;
+  empty actions means fail closed.
 
 Then verify:
 
@@ -26,8 +29,18 @@ just check
 just test
 ```
 
-Configure the runtime to load `skills/` and start it in the repository directory so it reads
-`AGENTS.md`; see `adapters/README.md`.
+For development you can start the runtime in the repository directory so it reads `AGENTS.md`. For
+any real company data or external actions, run the runtime under a dedicated non-approver OS user
+inside the sandbox:
+
+```bash
+bin/sandbox-run --allow-network -- /path/to/agent-runtime
+```
+
+The sandbox makes the repo and protected data paths (`config/`, `actions/approved|executed|rejected/`)
+read-only and blocks approval/execution/promotion inside it. `just doctor-sandbox` checks the flag.
+Route model calls through `bin/model-gateway` as described in `adapters/README.md` and
+`_shared/data-classification.md`.
 
 ## 2. Daily interaction
 
@@ -43,21 +56,27 @@ Configure the runtime to load `skills/` and start it in the repository directory
 
 1. Agent prepares a draft and an Action Request:
    `actions/pending/AR-NNNN.json` with exact content and a digest.
-2. Founder reviews on their own interactive terminal (piped input is refused; approval identity is
-   the OS username, not `BIZ_ACTOR`):
+2. Founder reviews on their own interactive terminal **outside the sandbox** (piped input is
+   refused; identity is the effective UID resolved through passwd, never `USER`/`LOGNAME` or
+   `BIZ_ACTOR`):
    ```bash
    just status
-   just approve AR-NNNN     # shows the full preview; type yes to approve
+   just approve AR-NNNN     # shows content + adapter hash; type yes to approve
    ```
-3. If the amount is above `two_person_above_cad`, a second distinct approver OS user must approve
+   An action cannot be proposed without a complete adapter (`command` + `verify_command`). If the
+   adapter configuration changes after proposal/approval, approval/execution refuses until you
+   re-propose.
+3. If the amount is above `two_person_above_cad`, a second distinct approver UID must approve
    the same digest before it moves to `actions/approved/`.
-4. Execute only through the configured adapter:
+4. Execute only through the bound adapter:
    ```bash
    just execute AR-NNNN
    ```
-   With no adapter configured the action stays approved and is not sent. A failed, timed-out or
-   unverified adapter result keeps it approved and logs an audit failure; reconcile external state
-   before retrying.
+   Execution rechecks contact consent/do-not-contact/target match, approvals, adapter hash and
+   digest. The adapter must return `{"verified": true, "external_id": "..."}` and the separate
+   `verify_command` must confirm the same external ID. Failed, timed-out or unverified attempts
+   become `execution_state: uncertain` and block retry; reconcile external state before creating a
+   new action.
 5. Inspect executed receipts in `actions/executed/AR-NNNN.json` and `log/audit.jsonl`.
 
 Approve only after reading the preview. Editing the action content invalidates the digest and is
@@ -122,10 +141,11 @@ Use one always-on self-hosted Linux host as the data-root hub:
    (e.g., `bizagent`). Set `$BIZ_DATA_DIR` group ownership with `chmod 750` on directories and `640`
    on files (`setgid` on directories).
 2. Founders reach the host over SSH/WireGuard/Tailscale; avoid simultaneous offline writes.
-3. Policy `approvers` must list founder **OS usernames**, not friendly handles. `BIZ_ACTOR` is only a
-   display/audit alias for records. For real approval separation, the runtime runs as `bizagent`,
-   which is not an approver and cannot write `config/`, `actions/approved/`, `actions/executed/` or
-   approval/audit scripts; founders approve and execute from their own OS accounts.
+3. Policy `approvers` should list founder **numeric UIDs** (preferred; usernames resolved through
+   passwd also work), not friendly handles. `BIZ_ACTOR` is only a display/audit alias for records.
+   For real approval separation, the runtime runs as `bizagent`, which is not an approver, and inside
+   `bin/sandbox-run`. Founders approve and execute from their own OS accounts outside the sandbox.
 4. Store credentials in environment files readable only by the relevant user (`600`), never in the
    data root or repository.
-5. Test concurrent writes, approval attribution and restore before real customer data is added.
+5. Test concurrent writes, approval attribution, sandbox isolation, adapter binding/verification,
+   data-class gateway routing and restore before real customer data is added.

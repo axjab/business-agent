@@ -49,6 +49,14 @@
       "statuses": ["new", "discovery", "qualified", "proposal", "negotiation", "won", "lost", "parked"],
       "default_status": "new"
     },
+    "pilot": {
+      "prefix": "PL",
+      "id_style": "seq",
+      "dir": "customers/pilots",
+      "template": "pilot.md",
+      "statuses": ["proposed", "offered", "paid", "active", "completed", "converted", "lost", "cancelled"],
+      "default_status": "proposed"
+    },
     "interview": {
       "prefix": "I",
       "id_style": "seq",

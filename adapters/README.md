@@ -7,6 +7,10 @@ Codex.
 
 ## Setup (any runtime)
 
+Production/deployment rule: the agent runtime must run under a dedicated OS user (not a founder
+approver) inside `bin/sandbox-run`. Approval and execution run outside the sandbox from a founder's
+own OS account.
+
 ```bash
 export BIZ_DATA_DIR="$HOME/data/business-agent"   # private, outside this repository
 export BIZ_ACTOR="your-founder-handle"            # recorded in ledgers and approvals
@@ -16,6 +20,43 @@ just check
 ```
 
 Start the runtime in this repository directory so it reads `AGENTS.md`.
+
+## Sandboxed runtime
+
+`bin/sandbox-run` wraps a command in bubblewrap (`bwrap`) with:
+
+- host system directories read-only; `/tmp` and `/dev` isolated;
+- the repository read-only by default (`--repo-rw` only for explicit capability development);
+- `$BIZ_DATA_DIR` read-write, with `config/`, `actions/approved/`, `actions/executed/` and
+  `actions/rejected/` remounted read-only inside the sandbox;
+- a writable runtime home at `$BIZ_DATA_DIR/local/runtime-home` (override with `--runtime-dir`);
+- `BIZ_SANDBOXED=1` exported, which makes approval/execution/promotion scripts refuse to run.
+
+Example (add `--allow-network` only when the runtime needs approved network calls):
+
+```bash
+bin/sandbox-run -- /path/to/agent-runtime
+```
+
+Network isolation is default-off. `just doctor-sandbox` (or `bin/doctor --require-sandbox`) fails
+outside the sandbox.
+
+## Model egress gateway
+
+Route model calls through `bin/model-gateway` so data-class policy is enforced and logged. Start it
+on loopback:
+
+```bash
+BIZ_GATEWAY_REMOTE_URL="https://approved-provider.example" \
+BIZ_GATEWAY_LOCAL_URL="http://127.0.0.1:11434" \
+BIZ_GATEWAY_REMOTE_API_KEY="$PROVIDER_KEY" \
+python3 bin/model-gateway
+```
+
+Configure the runtime provider base URL to `http://127.0.0.1:8787/<data_class>/v1` (for example
+`/public/v1` or `/confidential/v1`) and never point the runtime directly at a remote provider in
+production. See `_shared/data-classification.md` for routing rules and denial behavior. Check a
+class with `python3 bin/model-gateway --check <data_class>`.
 
 ## Skills discovery
 

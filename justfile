@@ -9,6 +9,10 @@ help:
 doctor:
     @python3 bin/doctor
 
+# Check deployment requirements (fails outside sandbox-run)
+doctor-sandbox:
+    @python3 bin/doctor --require-sandbox
+
 # Create the private data-root scaffold without overwriting files
 init-data:
     @python3 bin/init-data
@@ -64,3 +68,11 @@ finance:
 # Report model usage against the monthly budget
 usage:
     @python3 bin/usage
+
+# Summarize the first-paying-customer funnel
+funnel:
+    @python3 bin/funnel-report
+
+# Run the policy-enforcing local model routing gateway
+gateway:
+    @python3 bin/model-gateway

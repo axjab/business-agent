@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ import bizlib as B
 
 def main(argv: list[str]) -> int:
     quiet = "--quiet" in argv
+    require_sandbox = "--require-sandbox" in argv
     fails, warns, oks = [], [], []
 
     def ok(msg):
@@ -47,6 +49,12 @@ def main(argv: list[str]) -> int:
     data = B.data_dir()
     actor = B.actor()
     ok(f"actor: {actor}")
+    if os.environ.get("BIZ_SANDBOXED") == "1":
+        ok("running inside sandbox-run")
+    elif require_sandbox:
+        fail("not running inside bin/sandbox-run (deployment requires sandbox isolation)")
+    else:
+        warn("not running inside bin/sandbox-run; run the agent via bin/sandbox-run for isolation")
 
     if not data.is_dir():
         fail(f"data root missing: {data} (run `just init-data` or set BIZ_DATA_DIR)")
@@ -67,11 +75,14 @@ def main(argv: list[str]) -> int:
             if not isinstance(approvers, list) or not approvers:
                 fail("config/policy.json has no approvers")
             elif not any(str(a) not in ("", "founder-name", "{{actor}}") for a in approvers):
-                fail("config/policy.json approvers is empty; set founder OS usernames (e.g. \"agent\")")
-            elif B.os_user() not in [str(a) for a in approvers]:
-                warn(f"OS user '{B.os_user()}' is not in policy approvers: {approvers} (cannot approve actions)")
+                fail("config/policy.json approvers is empty; set numeric founder UIDs (preferred) or OS usernames")
+            elif not B.approver_allowed(policy):
+                warn(
+                    f"OS user '{B.os_user()}' (uid {B.os_uid()}) is not in policy approvers: {approvers} "
+                    "(cannot approve actions)"
+                )
             else:
-                ok(f"policy approvers: {', '.join(map(str, approvers))}")
+                ok(f"policy approvers: {', '.join(map(str, approvers))} (current uid {B.os_uid()})")
             classes = policy.get("data_classes", {})
             if not all(name in classes for name in ("public", "internal", "confidential", "restricted")):
                 fail("config/policy.json missing one of public/internal/confidential/restricted data classes")
@@ -82,6 +93,15 @@ def main(argv: list[str]) -> int:
                 B.read_json(data / rel, None)
             except json.JSONDecodeError as exc:
                 fail(f"{rel} is not valid JSON: {exc}")
+        try:
+            adapters = B.read_json(data / "config" / "adapters.json", {}) or {}
+            actions = adapters.get("actions") if isinstance(adapters, dict) else None
+            if isinstance(actions, dict):
+                for kind in actions:
+                    if not B.get_adapter(data, kind):
+                        fail(f"config/adapters.json entry '{kind}' needs command and verify_command lists")
+        except (json.JSONDecodeError, TypeError):
+            pass
 
         if data.stat().st_mode & 0o007:
             warn(f"data root is world-accessible ({oct(data.stat().st_mode & 0o777)}); recommend 0750 or tighter")

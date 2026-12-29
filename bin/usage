@@ -14,9 +14,13 @@ import bizlib as B
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="usage", description="Summarize model usage and budget.")
-    parser.add_argument("--month", default="", help="YYYY-MM prefix filter; default all time")
+    parser.add_argument("--month", default="", help="YYYY-MM prefix filter; default current UTC month")
+    parser.add_argument("--all", action="store_true", help="include all recorded usage (no budget comparison)")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.all and args.month:
+        parser.error("--all and --month cannot be used together")
+    month = "" if args.all else (args.month.strip() or B.utc_now()[:7])
     data = B.data_dir()
     ledger = data / "log" / "usage.jsonl"
     totals = defaultdict(lambda: {"calls": 0, "input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0, "cost_cad": 0.0})
@@ -28,7 +32,7 @@ def main(argv: list[str]) -> int:
                 item = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if args.month and not str(item.get("ts", "")).startswith(args.month):
+            if month and not str(item.get("ts", "")).startswith(month):
                 continue
             model = str(item.get("model", "unknown"))
             bucket = totals[model]
@@ -44,12 +48,14 @@ def main(argv: list[str]) -> int:
                 pass
     budget = (B.read_json(data / "config" / "models.json", {}) or {}).get("monthly_budget_cad")
     total_cost = round(sum(v["cost_cad"] for v in totals.values()), 2)
+    over_budget = bool(isinstance(budget, (int, float)) and total_cost > budget) if month else None
     report = {
-        "month": args.month or "all",
+        "month": month or "all",
+        "scope": "month" if month else "all",
         "by_model": {k: {**v, "cost_cad": round(v["cost_cad"], 2)} for k, v in sorted(totals.items())},
         "total_cost_cad": total_cost,
         "monthly_budget_cad": budget,
-        "over_budget": bool(isinstance(budget, (int, float)) and total_cost > budget),
+        "over_budget": over_budget,
     }
     if args.json:
         print(json.dumps(report, indent=2))
@@ -64,11 +70,13 @@ def main(argv: list[str]) -> int:
                 f"cost={values['cost_cad']:.2f} CAD"
             )
         print(f"  Total: {report['total_cost_cad']:.2f} CAD")
-        if budget is not None:
+        if month and budget is not None:
             state = "OVER BUDGET" if report["over_budget"] else "within budget"
-            print(f"  Budget: {budget} CAD ({state})")
+            print(f"  Monthly budget: {budget} CAD ({state})")
             if report["over_budget"]:
                 print("WARN: monthly model budget exceeded; pause non-essential runs.", file=sys.stderr)
+        elif not month:
+            print("  Budget: not compared for all-time report; use the default current-month view.")
     return 0
 
 

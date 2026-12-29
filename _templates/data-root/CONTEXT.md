@@ -10,7 +10,7 @@ system repository. Files are authoritative; `.cache/` is derived and rebuildable
 | `profile/` | Company facts, founder preferences, policies |
 | `strategy/` | Business plan versions, hypotheses, experiments, decisions |
 | `knowledge/` | Immutable source snapshots, evidence notes, domain notes |
-| `customers/` | Accounts, contacts, pipeline opportunities, interviews, feedback |
+| `customers/` | Accounts, contacts, pipeline opportunities, interviews, feedback, paid pilots (`pilots/`) |
 | `product/` | Requirements, roadmap, releases, specs |
 | `finance/` | Assumptions, actuals, budgets, funding candidates, models |
 | `operations/` | Tasks, objectives, workflows, meetings, schedule registry |

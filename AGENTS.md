@@ -67,6 +67,7 @@ Use `just` as the command center: `just doctor`, `just check`, `just test`, `jus
 
 - **Revenue filter:** evidence of a real problem > willingness to pay > paying customer > delivered
   value > repeatable delivery > sustainable model. Research ends in a decision, test or artifact.
+  Use `modes/first-customer/` for the acquisition motion and `just funnel` to see conversion counts.
 - **Decision method:** state the decision and objective → gather minimal authoritative evidence →
   list options including doing nothing → compare economics, risk and reversibility → recommend with
   assumptions, kill criteria and next measurable test → record a `decision` when made.
@@ -77,6 +78,10 @@ Use `just` as the command center: `just doctor`, `just check`, `just test`, `jus
 - **Memory:** files are authoritative; one home per fact; link instead of copying; load only the
   inputs a mode names; keep context small; record founder-stated preferences and corrections with
   date and source.
+- **External actions:** approval binds the exact content digest and adapter configuration. Contacts
+  must be re-checked for consent/do-not-contact and matching target email at proposal, approval and
+  execution. Adapters need separate `verify_command`; failed/timeout outcomes are uncertain and must
+  be reconciled before retry. Never run approval/execution inside `bin/sandbox-run`.
 - **Act only when asked.** Insight and risks go in your reply; writes wait for a request or an
   explicit mode. Do not push a task into an unrelated workflow: if no route fits, solve it with
   general capabilities, then decide whether it deserves a reusable capability (roughly 3+
@@ -89,8 +94,11 @@ Use `just` as the command center: `just doctor`, `just check`, `just test`, `jus
 | import, review or update a business plan, strategy or hypothesis | `modes/intake-plan/`, `modes/change/` |
 | research a market, competitor, regulation, grant or supplier | `modes/research/` |
 | design customer interviews or synthesize notes | `modes/customer-discovery/` |
+| run the first-paying-customer motion from segment to paid pilot | `modes/first-customer/` |
 | review the pipeline or decide the next sales action | `modes/pipeline-review/` |
 | draft an outreach or follow-up message | `modes/draft-outreach/` |
+| translate validated problems into requirements, MVP scope and releases | `modes/product-discovery/` |
+| prove delivered value, renew, expand or analyze churn | `modes/customer-success/` |
 | run the weekly operating review | `modes/weekly-review/` |
 | check actuals, unit economics, runway or pricing | `modes/finance-check/` |
 | build, change or retire a skill, workflow or script | `modes/build-capability/` |

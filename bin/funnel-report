@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Summarize the first-paying-customer funnel from records in the private data root."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bizlib as B
+
+
+def number(value) -> float:
+    try:
+        return float(str(value).strip() or 0)
+    except ValueError:
+        return 0.0
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="funnel-report", description="Summarize first-customer funnel stages.")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    data = B.data_dir()
+    if not data.is_dir():
+        print(f"Data root missing: {data}. Run `just init-data`.", file=sys.stderr)
+        return 1
+    accounts: Counter = Counter()
+    opportunities: Counter = Counter()
+    pilots: Counter = Counter()
+    interviews_completed = 0
+    pilot_value = 0.0
+    converted_value = 0.0
+    opportunities_with_evidence = 0
+    for path in B.iter_data_files(data, ".md"):
+        meta, _ = B.parse_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
+        rtype = str(meta.get("type", ""))
+        status = str(meta.get("status", ""))
+        if rtype == "account":
+            accounts[status] += 1
+        elif rtype == "opportunity":
+            opportunities[status] += 1
+            if str(meta.get("evidence", "")).strip():
+                opportunities_with_evidence += 1
+        elif rtype == "interview" and status in ("completed", "summarized"):
+            interviews_completed += 1
+        elif rtype == "pilot":
+            pilots[status] += 1
+            if status in ("paid", "active", "completed", "converted"):
+                pilot_value += number(meta.get("price_cad", 0))
+            if status == "converted":
+                converted_value += number(meta.get("price_cad", 0))
+    paid_statuses = ("paid", "active", "completed", "converted")
+    paid_pilots = sum(pilots[s] for s in paid_statuses)
+    qualified_accounts = accounts["qualified"] + accounts["customer"]
+    qualified_opportunities = sum(opportunities[s] for s in ("qualified", "proposal", "negotiation", "won"))
+    report = {
+        "funnel": {
+            "accounts": sum(accounts.values()),
+            "qualified_accounts": qualified_accounts,
+            "opportunities": sum(opportunities.values()),
+            "qualified_opportunities": qualified_opportunities,
+            "won_opportunities": opportunities["won"],
+            "interviews_completed": interviews_completed,
+            "pilots_offered_or_paid": sum(
+                pilots[s] for s in ("offered", "paid", "active", "completed", "converted", "lost")
+            ),
+            "paid_pilots": paid_pilots,
+            "converted_pilots": pilots["converted"],
+        },
+        "accounts_by_status": dict(sorted(accounts.items())),
+        "opportunities_by_stage": dict(sorted(opportunities.items())),
+        "opportunities_with_evidence": opportunities_with_evidence,
+        "pilots_by_status": dict(sorted(pilots.items())),
+        "pilot_offer_value_cad": round(pilot_value, 2),
+        "converted_pilot_value_cad": round(converted_value, 2),
+    }
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0
+    f = report["funnel"]
+    print("First-customer funnel")
+    print(f"  Accounts: {f['accounts']} (qualified/customer: {f['qualified_accounts']})")
+    print(f"  Opportunities: {f['opportunities']} (qualified+: {f['qualified_opportunities']}, won: {f['won_opportunities']})")
+    print(f"  Completed interviews: {f['interviews_completed']}")
+    print(f"  Pilots offered or paid: {f['pilots_offered_or_paid']} (paid+: {f['paid_pilots']}, converted: {f['converted_pilots']})")
+    print(f"  Paid pilot value: {report['pilot_offer_value_cad']:.2f} CAD")
+    print(f"  Converted pilot value: {report['converted_pilot_value_cad']:.2f} CAD")
+    if opportunities:
+        print(f"  Opportunities with evidence: {report['opportunities_with_evidence']}/{sum(opportunities.values())}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

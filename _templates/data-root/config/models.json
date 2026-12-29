@@ -6,5 +6,5 @@
     "research_draft": { "tier": "mid", "provider": "", "model": "" },
     "strategy_review": { "tier": "frontier", "provider": "", "model": "" }
   },
-  "notes": "Set provider/model per route in your runtime configuration. Never store API keys here."
+  "notes": "Set provider/model per route in your runtime configuration and route remote calls through bin/model-gateway with class-prefixed base URLs (/public/v1, /internal/v1, /confidential/v1, /restricted/v1). Never store API keys here."
 }

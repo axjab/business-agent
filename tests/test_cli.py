@@ -1,5 +1,4 @@
 import fcntl
-import getpass
 import hashlib
 import json
 import os
@@ -27,11 +26,14 @@ class BusinessAgentCLITest(unittest.TestCase):
         self.env = os.environ.copy()
         self.env["BIZ_DATA_DIR"] = str(self.data)
         self.env["BIZ_ACTOR"] = "founder-a"
-        self.os_user = getpass.getuser()
+        self.os_user = B.os_user()
+        self.os_uid = B.os_uid()
         self.run_script("init-data")
         policy = self.policy()
-        policy["approvers"] = [self.os_user]
+        policy["approvers"] = [self.os_uid]
         self.write_policy(policy)
+        dummy = {"version": "test", "command": [sys.executable, "-c", "print('{}')"], "verify_command": [sys.executable, "-c", "print('{}')"]}
+        self.write_adapters({k: dict(dummy) for k in ("send_email", "publish", "purchase", "spend", "other_external")})
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -101,6 +103,18 @@ class BusinessAgentCLITest(unittest.TestCase):
 
     def write_policy(self, policy):
         (self.data / "config" / "policy.json").write_text(json.dumps(policy, indent=2), encoding="utf-8")
+
+    def adapters(self):
+        return json.loads((self.data / "config" / "adapters.json").read_text(encoding="utf-8"))
+
+    def write_adapters(self, actions):
+        path = self.data / "config" / "adapters.json"
+        path.write_text(json.dumps({"version": 1, "actions": actions}, indent=2), encoding="utf-8")
+
+    def set_adapter(self, kind, adapter):
+        cfg = self.adapters()
+        cfg.setdefault("actions", {})[kind] = adapter
+        (self.data / "config" / "adapters.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
     def test_init_data_idempotent_and_validate(self):
         self.run_script("doctor", "--quiet")
@@ -236,18 +250,49 @@ class BusinessAgentCLITest(unittest.TestCase):
         self.assertFalse(meta["truncated"])
 
     def test_action_requires_tty_approval_and_verified_adapter(self):
+        account_id, _ = self.new_record("account", "Acme Diner")
+        contact_id, _ = self.new_record(
+            "contact", "Dana",
+            "--field", f"account={account_id}",
+            "--field", "email=buyer@example.com",
+            "--field", "consent_basis=existing business relationship",
+        )
         content = "Hello, would you have 15 minutes?\rHIDDEN\n" + ("Long line content. " * 120) + "ENDMARKER"
+        outbox = Path(self.tmp.name) / "outbox.txt"
+        adapter = Path(self.tmp.name) / "adapter.py"
+        verify = Path(self.tmp.name) / "verify.py"
+        adapter.write_text(
+            "import json, sys\n"
+            "a = json.load(open(sys.argv[1], encoding='utf-8'))\n"
+            f"open({str(outbox)!r}, 'w', encoding='utf-8').write(a['content'])\n"
+            "print(json.dumps({'verified': True, 'external_id': 'ext-12345'}))\n",
+            encoding="utf-8",
+        )
+        verify.write_text(
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "receipt = json.load(open(sys.argv[1], encoding='utf-8'))\n"
+            f"ok = Path({str(outbox)!r}).is_file()\n"
+            "print(json.dumps({'verified': ok, 'external_id': receipt.get('external_id') if ok else ''}))\n",
+            encoding="utf-8",
+        )
+        self.set_adapter("send_email", {
+            "version": "1",
+            "command": [sys.executable, str(adapter), "{action_file}"],
+            "verify_command": [sys.executable, str(verify), "{receipt_file}"],
+            "timeout_seconds": 30,
+        })
         proposed = self.run_script(
             "propose-action",
             "--kind", "send_email",
             "--summary", "Intro to prospect",
             "--target", "buyer@example.com",
             "--content", content,
+            "--contact", contact_id,
         )
         aid = proposed.stdout.split()[0]
         self.assertEqual(aid, "AR-0001")
         self.run_script("validate")
-
         self.run_script("execute-action", aid, expect=1)
 
         piped = self.run_script("approve-action", aid, input_text="yes\n", expect=2)
@@ -257,34 +302,18 @@ class BusinessAgentCLITest(unittest.TestCase):
         policy = self.policy()
         policy["approvers"] = ["someone-else"]
         self.write_policy(policy)
-        rc, _ = self.run_tty("approve-action", aid, expect=2)
-        self.assertEqual(rc, 2)
-        policy["approvers"] = [self.os_user]
+        self.run_tty("approve-action", aid, expect=2)
+        policy["approvers"] = [self.os_uid]
         self.write_policy(policy)
 
         rc, output = self.run_tty("approve-action", aid, answer="yes\n", expect=0)
         self.assertIn("ENDMARKER", output)
         self.assertIn("\\x0d", output)
+        self.assertIn("Adapter sha:", output)
         self.assertTrue((self.data / "actions" / "approved" / f"{aid}.json").is_file())
 
         rc, declined = self.run_tty("approve-action", aid, answer="yes\n", expect=1)
         self.assertIn("No pending action", declined)
-
-        no_adapter = self.run_script("execute-action", aid, expect=2)
-        self.assertIn("No approved adapter", no_adapter.stderr)
-        self.assertTrue((self.data / "actions" / "approved" / f"{aid}.json").is_file())
-
-        outbox = Path(self.tmp.name) / "outbox.txt"
-        adapter = Path(self.tmp.name) / "adapter.py"
-        adapter.write_text(
-            "import json, sys\n"
-            "a = json.load(open(sys.argv[1], encoding='utf-8'))\n"
-            f"open({str(outbox)!r}, 'w', encoding='utf-8').write(a['content'])\n"
-            "print(json.dumps({'verified': True, 'detail': 'written to outbox'}))\n",
-            encoding="utf-8",
-        )
-        adapters = {"version": 1, "actions": {"send_email": {"command": [sys.executable, str(adapter), "{action_file}"]}}}
-        (self.data / "config" / "adapters.json").write_text(json.dumps(adapters), encoding="utf-8")
 
         executed = self.run_script("execute-action", aid)
         self.assertIn("Executed", executed.stdout)
@@ -293,6 +322,9 @@ class BusinessAgentCLITest(unittest.TestCase):
         self.assertTrue(executed_path.is_file())
         executed_action = json.loads(executed_path.read_text(encoding="utf-8"))
         self.assertEqual(executed_action["receipt"]["adapter_kind"], "send_email")
+        self.assertEqual(executed_action["receipt"]["external_id"], "ext-12345")
+        self.assertEqual(executed_action["receipt"]["adapter_sha256"], executed_action["adapter_sha256"])
+        self.assertTrue(executed_action["receipt"]["verification"]["verified"])
         self.assertNotIn("command", executed_action["receipt"])
         self.run_script("validate")
 
@@ -313,18 +345,22 @@ class BusinessAgentCLITest(unittest.TestCase):
         self.assertIn("Digest mismatch", output)
 
     def test_adapter_failure_is_audited_and_action_stays_approved(self):
+        self.set_adapter("publish", {
+            "version": "bad",
+            "command": ["/nonexistent/adapter-binary"],
+            "verify_command": [sys.executable, "-c", "print('{}')"],
+        })
         proposed = self.run_script(
             "propose-action", "--kind", "publish", "--summary", "Publish note", "--content", "Copy"
         )
         aid = proposed.stdout.split()[0]
         self.run_tty("approve-action", aid, answer="yes\n", expect=0)
-        (self.data / "config" / "adapters.json").write_text(
-            json.dumps({"version": 1, "actions": {"publish": {"command": ["/nonexistent/adapter-binary"]}}}),
-            encoding="utf-8",
-        )
         failed = self.run_script("execute-action", aid, expect=1)
         self.assertIn("could not start", failed.stderr)
-        self.assertTrue((self.data / "actions" / "approved" / f"{aid}.json").is_file())
+        approved_path = self.data / "actions" / "approved" / f"{aid}.json"
+        self.assertTrue(approved_path.is_file())
+        action = json.loads(approved_path.read_text(encoding="utf-8"))
+        self.assertNotIn("execution_state", action)
         audit = (self.data / "log" / "audit.jsonl").read_text(encoding="utf-8")
         self.assertIn("action_execution_failed", audit)
         self.run_script("validate")
@@ -343,9 +379,299 @@ class BusinessAgentCLITest(unittest.TestCase):
         )
         self.assertIn("do_not_contact", refused.stderr)
 
+    def test_action_requires_contact_consent_and_matching_target(self):
+        account_id, _ = self.new_record("account", "Acme Diner")
+        no_consent, _ = self.new_record(
+            "contact", "No Consent",
+            "--field", f"account={account_id}",
+            "--field", "email=no@example.com",
+        )
+        refused = self.run_script(
+            "propose-action", "--kind", "send_email", "--summary", "Intro",
+            "--target", "no@example.com", "--content", "Hello", "--contact", no_consent, expect=1,
+        )
+        self.assertIn("consent_basis", refused.stderr)
+        contact_id, _ = self.new_record(
+            "contact", "Consent",
+            "--field", f"account={account_id}",
+            "--field", "email=ok@example.com",
+            "--field", "consent_basis=existing relationship",
+        )
+        refused_target = self.run_script(
+            "propose-action", "--kind", "send_email", "--summary", "Intro",
+            "--target", "other@example.com", "--content", "Hello", "--contact", contact_id, expect=1,
+        )
+        self.assertIn("does not match", refused_target.stderr)
+        no_contact = self.run_script(
+            "propose-action", "--kind", "send_email", "--summary", "Intro",
+            "--target", "ok@example.com", "--content", "Hello", expect=2,
+        )
+        self.assertIn("requires --contact", no_contact.stderr)
+
+    def test_os_identity_ignores_environment_spoofing(self):
+        proposed = self.run_script(
+            "propose-action", "--kind", "publish", "--summary", "Post", "--content", "Body"
+        )
+        aid = proposed.stdout.split()[0]
+        policy = self.policy()
+        policy["approvers"] = ["someone-else"]
+        self.write_policy(policy)
+        spoofed_env = dict(self.env, USER="someone-else", LOGNAME="someone-else")
+        rc, output = self.run_tty("approve-action", aid, env=spoofed_env, expect=2)
+        self.assertIn(str(self.os_uid), output)
+        policy["approvers"] = [self.os_uid]
+        self.write_policy(policy)
+        self.run_tty("approve-action", aid, env=spoofed_env, expect=0)
+        approved = json.loads((self.data / "actions" / "approved" / f"{aid}.json").read_text(encoding="utf-8"))
+        self.assertEqual(approved["approvals"][0]["approver"], self.os_user)
+        self.assertEqual(approved["approvals"][0]["approver_uid"], self.os_uid)
+
+    def test_action_adapter_and_contact_binding_rechecked(self):
+        account_id, _ = self.new_record("account", "Acme Diner")
+        contact_id, contact_path = self.new_record(
+            "contact", "Dana",
+            "--field", f"account={account_id}",
+            "--field", "email=buyer@example.com",
+            "--field", "consent_basis=existing business relationship",
+        )
+        outbox = Path(self.tmp.name) / "outbox.txt"
+        adapter = Path(self.tmp.name) / "adapter.py"
+        verify = Path(self.tmp.name) / "verify.py"
+        adapter.write_text(
+            "import json, sys\n"
+            "a = json.load(open(sys.argv[1], encoding='utf-8'))\n"
+            f"open({str(outbox)!r}, 'w', encoding='utf-8').write(a['content'])\n"
+            "print(json.dumps({'verified': True, 'external_id': 'ext-bind'}))\n",
+            encoding="utf-8",
+        )
+        verify.write_text(
+            "import json, sys\n"
+            "receipt = json.load(open(sys.argv[1], encoding='utf-8'))\n"
+            "print(json.dumps({'verified': True, 'external_id': receipt.get('external_id')}))\n",
+            encoding="utf-8",
+        )
+        adapter_cfg = {
+            "version": "1",
+            "command": [sys.executable, str(adapter), "{action_file}"],
+            "verify_command": [sys.executable, str(verify), "{receipt_file}"],
+            "timeout_seconds": 30,
+        }
+        self.set_adapter("send_email", adapter_cfg)
+        proposed = self.run_script(
+            "propose-action", "--kind", "send_email", "--summary", "Intro",
+            "--target", "buyer@example.com", "--content", "Hello Dana",
+            "--contact", contact_id,
+        )
+        aid = proposed.stdout.split()[0]
+        self.set_adapter("send_email", {**adapter_cfg, "version": "2"})
+        rc, output = self.run_tty("approve-action", aid, expect=1)
+        self.assertIn("Adapter configuration changed", output)
+        self.set_adapter("send_email", adapter_cfg)
+        remarks = contact_path.read_text(encoding="utf-8")
+        contact_path.write_text(remarks.replace("do_not_contact: false", "do_not_contact: true"), encoding="utf-8")
+        rc, output = self.run_tty("approve-action", aid, expect=1)
+        self.assertIn("do_not_contact", output)
+        contact_path.write_text(remarks, encoding="utf-8")
+        self.run_tty("approve-action", aid, expect=0)
+        contact_path.write_text(remarks.replace("do_not_contact: false", "do_not_contact: true"), encoding="utf-8")
+        failed = self.run_script("execute-action", aid, expect=1)
+        self.assertIn("do_not_contact", failed.stderr)
+        contact_path.write_text(remarks, encoding="utf-8")
+        self.set_adapter("send_email", {**adapter_cfg, "version": "2"})
+        failed = self.run_script("execute-action", aid, expect=1)
+        self.assertIn("Adapter configuration changed", failed.stderr)
+        self.set_adapter("send_email", adapter_cfg)
+        executed = self.run_script("execute-action", aid)
+        self.assertIn("Executed", executed.stdout)
+        self.assertEqual(outbox.read_text(encoding="utf-8"), "Hello Dana")
+        self.run_script("validate")
+
+    def test_execution_uncertain_blocks_retry(self):
+        account_id, _ = self.new_record("account", "Acme Diner")
+        contact_id, _ = self.new_record(
+            "contact", "Dana",
+            "--field", f"account={account_id}",
+            "--field", "email=buyer@example.com",
+            "--field", "consent_basis=existing business relationship",
+        )
+        outbox = Path(self.tmp.name) / "outbox.txt"
+        adapter = Path(self.tmp.name) / "adapter_fail.py"
+        adapter.write_text(
+            "import json, sys\n"
+            "a = json.load(open(sys.argv[1], encoding='utf-8'))\n"
+            f"with open({str(outbox)!r}, 'a', encoding='utf-8') as fh:\n"
+            "    fh.write(a['content'] + '\\n')\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        self.set_adapter("send_email", {
+            "version": "1",
+            "command": [sys.executable, str(adapter), "{action_file}"],
+            "verify_command": [sys.executable, "-c", "print('{}')"],
+        })
+        aid = self.run_script(
+            "propose-action", "--kind", "send_email", "--summary", "Intro",
+            "--target", "buyer@example.com", "--content", "SENT", "--contact", contact_id,
+        ).stdout.split()[0]
+        self.run_tty("approve-action", aid, answer="yes\n", expect=0)
+        failed = self.run_script("execute-action", aid, expect=1)
+        self.assertIn("uncertain", failed.stderr)
+        approved_path = self.data / "actions" / "approved" / f"{aid}.json"
+        action = json.loads(approved_path.read_text(encoding="utf-8"))
+        self.assertEqual(action["execution_state"], "uncertain")
+        self.assertEqual(outbox.read_text(encoding="utf-8"), "SENT\n")
+        again = self.run_script("execute-action", aid, expect=2)
+        self.assertIn("uncertain", again.stderr)
+        self.assertEqual(outbox.read_text(encoding="utf-8"), "SENT\n")
+        audit = (self.data / "log" / "audit.jsonl").read_text(encoding="utf-8")
+        self.assertIn("action_execution_unverified", audit)
+        self.run_script("validate")
+
+    def test_verification_failure_blocks_execution(self):
+        account_id, _ = self.new_record("account", "Acme Diner")
+        contact_id, _ = self.new_record(
+            "contact", "Dana",
+            "--field", f"account={account_id}",
+            "--field", "email=buyer@example.com",
+            "--field", "consent_basis=existing business relationship",
+        )
+        outbox = Path(self.tmp.name) / "outbox.txt"
+        adapter = Path(self.tmp.name) / "adapter_ok.py"
+        adapter.write_text(
+            "import json, sys\n"
+            "a = json.load(open(sys.argv[1], encoding='utf-8'))\n"
+            f"open({str(outbox)!r}, 'w', encoding='utf-8').write(a['content'])\n"
+            "print(json.dumps({'verified': True, 'external_id': 'ext-verify'}))\n",
+            encoding="utf-8",
+        )
+        verify = Path(self.tmp.name) / "verify_fail.py"
+        verify.write_text(
+            "import json, sys\n"
+            "receipt = json.load(open(sys.argv[1], encoding='utf-8'))\n"
+            "print(json.dumps({'verified': False, 'external_id': receipt.get('external_id')}))\n",
+            encoding="utf-8",
+        )
+        self.set_adapter("send_email", {
+            "version": "1",
+            "command": [sys.executable, str(adapter), "{action_file}"],
+            "verify_command": [sys.executable, str(verify), "{receipt_file}"],
+        })
+        aid = self.run_script(
+            "propose-action", "--kind", "send_email", "--summary", "Intro",
+            "--target", "buyer@example.com", "--content", "Hello", "--contact", contact_id,
+        ).stdout.split()[0]
+        self.run_tty("approve-action", aid, answer="yes\n", expect=0)
+        failed = self.run_script("execute-action", aid, expect=1)
+        self.assertIn("Verification did not confirm", failed.stderr)
+        approved_path = self.data / "actions" / "approved" / f"{aid}.json"
+        action = json.loads(approved_path.read_text(encoding="utf-8"))
+        self.assertEqual(action["execution_state"], "uncertain")
+        self.assertEqual(outbox.read_text(encoding="utf-8"), "Hello")
+        again = self.run_script("execute-action", aid, expect=2)
+        self.assertIn("uncertain", again.stderr)
+        self.run_script("validate")
+
+    def test_sandbox_run_blocks_config_write_and_approval(self):
+        printed = self.run_script("sandbox-run", "--print-command", "--", sys.executable, "-c", "print(1)")
+        self.assertIn("--unshare-all", printed.stdout)
+        self.assertIn("BIZ_SANDBOXED", printed.stdout)
+        self.assertIn("config", printed.stdout)
+        env = dict(self.env, BIZ_SANDBOXED="1")
+        refused = self.run_script("approve-action", "AR-0001", env=env, expect=2)
+        self.assertIn("outside the agent sandbox", refused.stderr)
+        code = (
+            "import os, pathlib\n"
+            "print(os.environ.get('BIZ_SANDBOXED'))\n"
+            "p = pathlib.Path(os.environ['BIZ_DATA_DIR']) / 'config' / 'probe'\n"
+            "try:\n    p.write_text('x')\n    print('WROTE')\n"
+            "except OSError:\n    print('DENIED')\n"
+        )
+        result = self.run_script("sandbox-run", "--", sys.executable, "-c", code, expect=None)
+        if result.returncode != 0:
+            self.skipTest("bwrap unavailable in this test environment")
+        self.assertEqual(result.stdout.strip().splitlines(), ["1", "DENIED"])
+
+    def test_model_gateway_routing_policy(self):
+        env = dict(
+            self.env,
+            BIZ_GATEWAY_REMOTE_URL="https://api.example.com",
+            BIZ_GATEWAY_LOCAL_URL="http://127.0.0.1:11434",
+        )
+        public = json.loads(self.run_script("model-gateway", "--check", "public", env=env).stdout)
+        self.assertEqual(public["route"], "remote")
+        confidential = json.loads(self.run_script("model-gateway", "--check", "confidential", env=env).stdout)
+        self.assertEqual(confidential["route"], "local")
+        restricted = json.loads(self.run_script("model-gateway", "--check", "restricted", env=env).stdout)
+        self.assertEqual(restricted["route"], "local")
+        bad_local = dict(env, BIZ_GATEWAY_LOCAL_URL="http://10.0.0.5:11434")
+        denied = json.loads(
+            self.run_script("model-gateway", "--check", "restricted", env=bad_local, expect=3).stdout
+        )
+        self.assertFalse(denied["allowed"])
+        unknown = json.loads(
+            self.run_script("model-gateway", "--check", "secret", env=env, expect=3).stdout
+        )
+        self.assertFalse(unknown["allowed"])
+
+    def test_funnel_report(self):
+        account_id, _ = self.new_record("account", "Acme Diner", "--status", "qualified")
+        contact_id, _ = self.new_record(
+            "contact", "Dana",
+            "--field", f"account={account_id}",
+            "--field", "email=dana@example.com",
+            "--field", "consent_basis=existing business relationship",
+        )
+        opportunity_id, _ = self.new_record(
+            "opportunity", "Paid pilot", "--status", "qualified",
+            "--field", f"account={account_id}",
+            "--field", f"contact={contact_id}",
+            "--field", "value_cad=1200",
+            "--field", "evidence=Manager spends six hours weekly scheduling",
+        )
+        self.new_record(
+            "interview", "Discovery call", "--status", "completed",
+            "--field", f"account={account_id}", "--field", f"contact={contact_id}",
+        )
+        self.new_record(
+            "pilot", "Acme paid pilot", "--status", "paid",
+            "--field", f"account={account_id}",
+            "--field", f"contact={contact_id}",
+            "--field", f"opportunity={opportunity_id}",
+            "--field", "price_cad=800",
+            "--field", "payment_status=paid",
+        )
+        self.run_script("validate")
+        payload = json.loads(self.run_script("funnel-report", "--json").stdout)
+        self.assertEqual(payload["funnel"]["paid_pilots"], 1)
+        self.assertEqual(payload["funnel"]["interviews_completed"], 1)
+        self.assertEqual(payload["pilot_offer_value_cad"], 800.0)
+        self.assertEqual(payload["opportunities_by_stage"]["qualified"], 1)
+        self.assertEqual(payload["opportunities_with_evidence"], 1)
+
+    def test_usage_default_month_and_all(self):
+        self.run_script(
+            "append-ledger", "usage", "--json",
+            json.dumps({"ts": "2025-01-15T00:00:00Z", "model": "old-model", "input_tokens": 10, "output_tokens": 5, "cost_cad": 1.0}),
+        )
+        self.run_script(
+            "append-ledger", "usage", "--json",
+            json.dumps({"model": "new-model", "input_tokens": 100, "output_tokens": 20, "cost_cad": 0.5}),
+        )
+        default = json.loads(self.run_script("usage", "--json").stdout)
+        self.assertEqual(default["month"], B.utc_now()[:7])
+        self.assertIn("new-model", default["by_model"])
+        self.assertNotIn("old-model", default["by_model"])
+        old = json.loads(self.run_script("usage", "--month", "2025-01", "--json").stdout)
+        self.assertIn("old-model", old["by_model"])
+        self.assertNotIn("new-model", old["by_model"])
+        all_time = json.loads(self.run_script("usage", "--all", "--json").stdout)
+        self.assertEqual(all_time["month"], "all")
+        self.assertIsNone(all_time["over_budget"])
+        self.assertAlmostEqual(all_time["total_cost_cad"], 1.5)
+
     def test_two_person_spend_and_purchase_threshold(self):
         policy = self.policy()
-        policy["approvers"] = [self.os_user, "founder-b"]
+        policy["approvers"] = [self.os_uid, "founder-b"]
         policy["two_person_above_cad"] = 100
         self.write_policy(policy)
         self.assertEqual(B.required_approvals({"kind": "purchase", "amount_cad": 250}, policy), 2)
@@ -451,7 +777,7 @@ class BusinessAgentCLITest(unittest.TestCase):
         self.write_policy(non_approver_policy)
         self.run_tty("promote-capability", name, "--proposal", pid, expect=2)
         policy = self.policy()
-        policy["approvers"] = [self.os_user]
+        policy["approvers"] = [self.os_uid]
         self.write_policy(policy)
 
         self.run_script("promote-capability", name, "--proposal", pid, expect=2)

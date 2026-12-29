@@ -27,6 +27,7 @@ DIRS = [
     "customers/pipeline",
     "customers/interviews",
     "customers/feedback",
+    "customers/pilots",
     "product/requirements",
     "product/roadmap",
     "product/releases",

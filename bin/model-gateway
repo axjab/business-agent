@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Local OpenAI-compatible routing gateway enforcing data-class egress policy."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bizlib as B
+
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+ALLOWED_METHODS = ("GET", "POST")
+HOP_HEADERS = {"host", "content-length", "transfer-encoding", "connection", "keep-alive", "proxy-connection", "upgrade"}
+
+
+def is_loopback(url: str) -> bool:
+    parsed = urllib.parse.urlsplit(url)
+    return parsed.scheme in ("http", "https") and (parsed.hostname or "").lower() in LOOPBACK_HOSTS
+
+
+def decide_route(policy: dict, data_class: str, remote_url: str, local_url: str) -> tuple[str | None, str, str]:
+    """Return (route, base_url, reason). route is None when denied."""
+    classes = policy.get("data_classes", {}) if isinstance(policy, dict) else {}
+    spec = classes.get(data_class) if isinstance(classes, dict) else None
+    if not isinstance(spec, dict):
+        return None, "", f"unknown data class '{data_class}'"
+    remote_allowed = bool(spec.get("remote_allowed", False))
+    if data_class == "restricted":
+        if local_url and is_loopback(local_url):
+            return "local", local_url, "restricted data stays on loopback local model"
+        return None, "", "restricted data requires a loopback local model URL"
+    if remote_allowed:
+        if remote_url:
+            return "remote", remote_url, "policy permits remote processing"
+        if local_url and is_loopback(local_url):
+            return "local", local_url, "no remote URL configured; using loopback local model"
+        return None, "", "remote_allowed but no upstream URL is configured"
+    if local_url and is_loopback(local_url):
+        return "local", local_url, "policy requires local processing"
+    return None, "", f"data class '{data_class}' forbids remote processing and no loopback local model is configured"
+
+
+def log_egress(data: Path, record: dict) -> None:
+    B.jsonl_append(data / "log" / "egress.jsonl", record)
+
+
+def make_handler(data: Path, policy_path: Path, remote_url: str, local_url: str, api_key: str, timeout: int, max_body: int):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "business-agent-model-gateway"
+
+        def log_message(self, fmt, *args):
+            return
+
+        def _send_json(self, status: int, payload: dict) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _proxy(self, method: str) -> None:
+            parsed = urllib.parse.urlsplit(self.path)
+            parts = parsed.path.lstrip("/").split("/", 1)
+            if len(parts) != 2 or not parts[1].startswith("v1"):
+                self._send_json(403, {"error": "use /<data_class>/v1/...; requests without a data class are denied"})
+                return
+            data_class, rest = parts
+            policy = B.read_json(policy_path, {}) or {}
+            route, base, reason = decide_route(policy, data_class, remote_url, local_url)
+            if route is None:
+                log_egress(
+                    data,
+                    {
+                        "event": "model_request",
+                        "data_class": data_class,
+                        "route": "denied",
+                        "method": method,
+                        "path": parsed.path,
+                        "reason": reason,
+                        "status": 403,
+                    },
+                )
+                self._send_json(403, {"error": reason, "data_class": data_class})
+                return
+            if method not in ALLOWED_METHODS:
+                self._send_json(405, {"error": "method not allowed"})
+                return
+
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length > max_body:
+                self._send_json(413, {"error": "request body too large"})
+                return
+            body = self.rfile.read(length) if length else None
+            model = ""
+            if body:
+                try:
+                    model = str(json.loads(body).get("model", ""))
+                except (json.JSONDecodeError, AttributeError, TypeError):
+                    model = ""
+            upstream = base.rstrip("/") + "/" + rest + (("?" + parsed.query) if parsed.query else "")
+            upstream_host = urllib.parse.urlsplit(upstream).hostname or ""
+            base_record = {
+                "event": "model_request",
+                "data_class": data_class,
+                "route": route,
+                "upstream_host": upstream_host,
+                "method": method,
+                "path": parsed.path,
+                "model": model,
+                "request_bytes": len(body or b""),
+                "reason": reason,
+            }
+            try:
+                log_egress(data, {**base_record, "status": 0, "phase": "intent"})
+            except OSError as exc:
+                self._send_json(503, {"error": f"egress logging failed; refusing request: {exc}"})
+                return
+
+            headers = {}
+            for name, value in self.headers.items():
+                if name.lower() in HOP_HEADERS or name.lower() == "authorization":
+                    continue
+                headers[name] = value
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+            elif self.headers.get("Authorization"):
+                headers["Authorization"] = self.headers["Authorization"]
+            request = urllib.request.Request(upstream, data=body, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    status = response.status
+                    response_body = response.read()
+                    content_type = response.headers.get("Content-Type", "application/octet-stream")
+            except urllib.error.HTTPError as exc:
+                status = exc.code
+                response_body = exc.read()
+                content_type = exc.headers.get("Content-Type", "application/json") if exc.headers else "application/json"
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                try:
+                    log_egress(data, {**base_record, "status": 502, "phase": "response", "error": str(exc)[:300]})
+                except OSError:
+                    pass
+                self._send_json(502, {"error": f"upstream request failed: {exc}"})
+                return
+            try:
+                log_egress(
+                    data,
+                    {
+                        **base_record,
+                        "event": "model_response",
+                        "status": status,
+                        "response_bytes": len(response_body),
+                    },
+                )
+            except OSError:
+                pass
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(response_body)))
+            self.end_headers()
+            self.wfile.write(response_body)
+
+        def do_GET(self):
+            self._proxy("GET")
+
+        def do_POST(self):
+            self._proxy("POST")
+
+    return Handler
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="model-gateway", description="Policy-enforcing local model routing gateway.")
+    parser.add_argument("--check", metavar="DATA_CLASS", help="print the routing decision for a data class and exit")
+    parser.add_argument("--host", default=os.environ.get("BIZ_GATEWAY_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("BIZ_GATEWAY_PORT", "8787")))
+    args = parser.parse_args(argv)
+    data = B.data_dir()
+    if not data.is_dir():
+        print(f"Data root missing: {data}. Run `just init-data`.", file=sys.stderr)
+        return 1
+    policy_path = data / "config" / "policy.json"
+    policy = B.read_json(policy_path, {}) or {}
+    remote_url = os.environ.get("BIZ_GATEWAY_REMOTE_URL", "").strip()
+    local_url = os.environ.get("BIZ_GATEWAY_LOCAL_URL", "").strip()
+    if args.check:
+        route, base, reason = decide_route(policy, args.check, remote_url, local_url)
+        payload = {"data_class": args.check, "allowed": route is not None, "route": route or "denied", "reason": reason}
+        print(json.dumps(payload, indent=2))
+        return 0 if route else 3
+    if args.host not in LOOPBACK_HOSTS:
+        print("Refusing to bind a model gateway on a non-loopback host.", file=sys.stderr)
+        return 2
+    handler = make_handler(
+        data,
+        policy_path,
+        remote_url,
+        local_url,
+        os.environ.get("BIZ_GATEWAY_REMOTE_API_KEY", ""),
+        int(os.environ.get("BIZ_GATEWAY_TIMEOUT_SECONDS", "120")),
+        int(os.environ.get("BIZ_GATEWAY_MAX_BODY_BYTES", str(2 * 1024 * 1024))),
+    )
+    server = ThreadingHTTPServer((args.host, args.port), handler)
+    print(f"model-gateway listening on http://{args.host}:{args.port} (routes: /<data_class>/v1/...)")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

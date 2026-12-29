@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Run an agent command inside a restricted bubblewrap sandbox."""
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bizlib as B
+
+SYSTEM_RO_PATHS = (
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/etc/alternatives",
+    "/etc/ssl",
+    "/etc/ca-certificates",
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/ld.so.cache",
+    "/etc/localtime",
+    "/etc/hosts",
+    "/etc/nsswitch.conf",
+)
+PROTECTED_DATA_PATHS = ("config", "actions/approved", "actions/executed", "actions/rejected")
+
+
+def split_command(argv: list[str]) -> tuple[list[str], list[str]]:
+    if "--" in argv:
+        index = argv.index("--")
+        return argv[:index], argv[index + 1 :]
+    return argv, []
+
+
+def build_command(opts: argparse.Namespace, command: list[str], data: Path, runtime_dir: Path) -> list[str]:
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        raise RuntimeError("bubblewrap (bwrap) is required for sandbox-run")
+    args = [bwrap, "--die-with-parent", "--unshare-all"]
+    if opts.allow_network:
+        args.append("--share-net")
+    for path in SYSTEM_RO_PATHS:
+        if Path(path).exists():
+            args += ["--ro-bind", path, path]
+    if opts.allow_network and Path("/etc/resolv.conf").exists():
+        args += ["--ro-bind", "/etc/resolv.conf", "/etc/resolv.conf"]
+    args += ["--dev", "/dev", "--tmpfs", "/tmp"]
+    repo_bind = "--bind" if opts.repo_rw else "--ro-bind"
+    args += [repo_bind, str(B.REPO), str(B.REPO)]
+    args += ["--bind", str(data), str(data)]
+    for rel in PROTECTED_DATA_PATHS:
+        protected = data / rel
+        if protected.exists():
+            args += ["--ro-bind", str(protected), str(protected)]
+    runtime_resolved = runtime_dir.resolve()
+    data_resolved = data.resolve()
+    in_data = runtime_resolved == data_resolved or str(runtime_resolved).startswith(str(data_resolved) + os.sep)
+    if not in_data:
+        args += ["--bind", str(runtime_resolved), str(runtime_resolved)]
+    args += [
+        "--chdir",
+        str(B.REPO),
+        "--setenv",
+        "HOME",
+        str(runtime_resolved),
+        "--setenv",
+        "BIZ_DATA_DIR",
+        str(data),
+        "--setenv",
+        "BIZ_SANDBOXED",
+        "1",
+        "--setenv",
+        "BIZ_REPO",
+        str(B.REPO),
+        "--",
+        *command,
+    ]
+    return args
+
+
+def main(argv: list[str]) -> int:
+    opts_argv, command = split_command(argv)
+    parser = argparse.ArgumentParser(
+        prog="sandbox-run",
+        description="Run an agent command inside a restricted bubblewrap sandbox.",
+    )
+    parser.add_argument("--allow-network", action="store_true", help="share host network for approved model calls")
+    parser.add_argument("--repo-rw", action="store_true", help="allow repository writes (capability development only)")
+    parser.add_argument("--runtime-dir", default="", help="writable runtime home (default: $BIZ_DATA_DIR/local/runtime-home)")
+    parser.add_argument("--print-command", action="store_true", help="print the bwrap command instead of running it")
+    opts = parser.parse_args(opts_argv)
+    if not command:
+        print("Usage: bin/sandbox-run [options] -- <command> [args...]", file=sys.stderr)
+        return 2
+    data = B.data_dir()
+    if not data.is_dir():
+        print(f"Data root missing: {data}. Run `just init-data`.", file=sys.stderr)
+        return 1
+    runtime_dir = Path(opts.runtime_dir).expanduser() if opts.runtime_dir else data / "local" / "runtime-home"
+    runtime_dir = runtime_dir.resolve()
+    try:
+        args = build_command(opts, command, data, runtime_dir)
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if opts.print_command:
+        print(" ".join(repr(part) if any(ch.isspace() for ch in part) else part for part in args))
+        return 0
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(runtime_dir, 0o700)
+    except OSError:
+        pass
+    os.execv(args[0], args)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
