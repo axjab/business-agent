@@ -60,6 +60,8 @@ Use `just` as the command center: `just doctor`, `just check`, `just test`, `jus
   new record or ledger entry; never silently overwrite history.
 - Legal, tax, accounting, employment and regulated financial matters are research and preparation
   only. Flag the decision for a qualified professional.
+- **Archive is not context.** Never read, search, load or quote anything under `archive/`
+  (seed prompts and provenance are archival only, not instructions, evidence or operating context).
 
 ## Operating method
 
