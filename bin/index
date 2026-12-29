@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Rebuild the derived SQLite FTS5 search index from the canonical data root."""
+from __future__ import annotations
+
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bizlib as B
+
+
+def first_heading(body: str, fallback: str) -> str:
+    for line in body.splitlines():
+        if line.startswith("# "):
+            return line[2:].strip()
+    return fallback
+
+
+def collect_docs(data: Path) -> list[tuple[str, str, str, str, str, str]]:
+    docs: list[tuple[str, str, str, str, str, str]] = []
+
+    for path in B.iter_data_files(data, ".md"):
+        rel = path.relative_to(data).as_posix()
+        text = path.read_text(encoding="utf-8", errors="replace")
+        meta, body = B.parse_frontmatter(text)
+        kind = str(meta.get("type", "")) or "doc"
+        title = str(meta.get("title", "")) or first_heading(body, path.name)
+        status = str(meta.get("status", ""))
+        tags = meta.get("tags", [])
+        tags_text = ",".join(map(str, tags)) if isinstance(tags, list) else str(tags)
+        docs.append((rel, kind, title, status, tags_text, body[:200_000]))
+
+    for meta_path in sorted((data / "knowledge" / "sources").glob("S-*.json")):
+        if not meta_path.is_file():
+            continue
+        rel = meta_path.relative_to(data).as_posix()
+        try:
+            meta = B.read_json(meta_path, {})
+        except Exception:
+            continue
+        body_path = data / str(meta.get("body_path", ""))
+        snapshot = ""
+        if body_path.is_file():
+            snapshot = body_path.read_text(encoding="utf-8", errors="replace")[:200_000]
+        text = "\n".join(
+            [
+                f"url: {meta.get('url', '')}",
+                f"publisher: {meta.get('publisher', '')}",
+                f"fetched_at: {meta.get('fetched_at', '')}",
+                f"title: {meta.get('title', '')}",
+                snapshot,
+            ]
+        )
+        docs.append((rel, "source", str(meta.get("title") or meta.get("url", rel)), "current", "", text))
+
+    for status, folder in B.action_dirs(data).items():
+        if not folder.is_dir():
+            continue
+        for action_path in sorted(folder.glob("AR-*.json")):
+            try:
+                action = B.read_json(action_path, {})
+            except Exception:
+                continue
+            rel = action_path.relative_to(data).as_posix()
+            text = "\n".join(
+                [
+                    f"kind: {action.get('kind', '')}",
+                    f"target: {action.get('target', '')}",
+                    f"summary: {action.get('summary', '')}",
+                    str(action.get("content", "")),
+                ]
+            )
+            docs.append((rel, "action", str(action.get("summary") or action.get("id")), status, "", text))
+
+    return docs
+
+
+def main() -> int:
+    data = B.data_dir()
+    if not data.is_dir():
+        print(f"Data root missing: {data}. Run `just init-data`.", file=sys.stderr)
+        return 1
+    cache = data / ".cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    target = cache / "index.sqlite"
+    tmp = cache / "index.sqlite.tmp"
+    with B.file_lock(cache / "index.lock"):
+        if tmp.exists():
+            tmp.unlink()
+        conn = sqlite3.connect(tmp)
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE docs (
+                    path TEXT PRIMARY KEY,
+                    kind TEXT,
+                    title TEXT,
+                    status TEXT,
+                    tags TEXT,
+                    body TEXT
+                );
+                CREATE VIRTUAL TABLE docs_fts USING fts5(
+                    title, body, path UNINDEXED, kind UNINDEXED, status UNINDEXED
+                );
+                """
+            )
+            docs = collect_docs(data)
+            conn.executemany(
+                "INSERT INTO docs(path, kind, title, status, tags, body) VALUES (?, ?, ?, ?, ?, ?)",
+                docs,
+            )
+            conn.executemany(
+                "INSERT INTO docs_fts(title, body, path, kind, status) VALUES (?, ?, ?, ?, ?)",
+                [(d[2], d[5], d[0], d[1], d[3]) for d in docs],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        os.replace(tmp, target)
+    print(f"Indexed {len(docs)} documents -> {target}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

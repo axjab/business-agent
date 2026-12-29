@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Verify that [S-xxxxxxxx] citations resolve to intact archived source snapshots."""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bizlib as B
+
+CITATION_RE = re.compile(r"\[(S-[0-9a-f]{8})\]")
+
+
+def check_source(data: Path, sid: str, cache: dict) -> str | None:
+    if sid in cache:
+        return cache[sid]
+    meta_path = data / "knowledge" / "sources" / f"{sid}.json"
+    error = None
+    if not meta_path.is_file():
+        error = f"missing source metadata {meta_path.relative_to(data)}"
+    else:
+        try:
+            meta = B.read_json(meta_path, {})
+        except Exception as exc:
+            error = f"source {sid} metadata invalid: {exc}"
+            meta = {}
+        if not error:
+            for field in ("url", "fetched_at", "sha256", "body_path"):
+                if not meta.get(field):
+                    error = f"source {sid} missing {field}"
+                    break
+        if not error:
+            body = data / str(meta["body_path"])
+            if not body.is_file():
+                error = f"source {sid} snapshot body missing"
+            elif B.sha256_bytes(body.read_bytes()) != meta.get("sha256"):
+                error = f"source {sid} snapshot hash mismatch"
+    cache[sid] = error
+    return error
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="cite-check", description="Check source citations in Markdown files.")
+    parser.add_argument("files", nargs="+")
+    parser.add_argument("--require", action="store_true", help="Fail when a file has no citations")
+    args = parser.parse_args(argv)
+    data = B.data_dir()
+    errors: list[str] = []
+    total = 0
+    cache: dict = {}
+    for filename in args.files:
+        path = Path(filename)
+        if not path.is_file():
+            errors.append(f"{filename}: file not found")
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        ids = sorted(set(CITATION_RE.findall(text)))
+        total += len(ids)
+        if not ids and args.require:
+            errors.append(f"{filename}: no [S-xxxxxxxx] citations found")
+        for sid in ids:
+            error = check_source(data, sid, cache)
+            if error:
+                errors.append(f"{filename}: {error}")
+        print(f"{filename}: {len(ids)} unique citation(s)")
+    if errors:
+        for error in errors:
+            print(f"FAIL: {error}")
+        print(f"Citation check failed: {len(errors)} error(s).", file=sys.stderr)
+        return 1
+    print(f"OK: {total} citation reference(s) verified.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

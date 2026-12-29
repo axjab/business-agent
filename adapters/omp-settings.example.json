@@ -1,0 +1,6 @@
+{
+  "_note": "Example only. Merge the skills directory setting into your actual OMP settings and confirm key names against your OMP version. Replace /path/to/business-agent with the repository path. Never put API keys here.",
+  "skills": {
+    "customDirectories": ["/path/to/business-agent/skills"]
+  }
+}

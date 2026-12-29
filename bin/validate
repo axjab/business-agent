@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""Validate repository contracts, records, references, citations, actions and ledgers."""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bizlib as B
+
+LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+FENCE_RE = re.compile(r"```.*?```", re.S)
+CITATION_RE = re.compile(r"\[(S-[0-9a-f]{8})\]")
+RECORD_ID_RE = re.compile(r"^[A-Z]{1,2}-\d{4}(?:-\d{3})?$")
+REF_KEYS = ("account", "contact", "opportunity", "hypothesis", "interview", "decision")
+
+
+def strip_fences(text: str) -> str:
+    return FENCE_RE.sub("", text)
+
+
+def check_repo(errors: list[str]) -> None:
+    agents = B.REPO / "AGENTS.md"
+    if not agents.is_file():
+        errors.append("repo: missing AGENTS.md")
+        return
+    path_token = re.compile(r"^(modes|skills|bin|_shared|_templates|_meta|adapters|evals)/[A-Za-z0-9_./-]+$")
+    agents_text = agents.read_text(encoding="utf-8")
+    for token in re.findall(r"`([^`]+)`", agents_text):
+        if path_token.match(token) and not (B.REPO / token.rstrip("/")).exists():
+            errors.append(f"repo: AGENTS.md reference missing: {token}")
+
+    modes_dir = B.REPO / "modes"
+    if modes_dir.is_dir():
+        for mode in sorted(p for p in modes_dir.iterdir() if p.is_dir()):
+            context = mode / "CONTEXT.md"
+            if not context.is_file():
+                errors.append(f"repo: mode {mode.name} missing CONTEXT.md")
+                continue
+            text = context.read_text(encoding="utf-8")
+            for section in ("## Inputs", "## Process", "## Outputs", "## Check"):
+                if section not in text:
+                    errors.append(f"repo: modes/{mode.name}/CONTEXT.md missing '{section}'")
+            for token in re.findall(r"`([^`]+)`", text):
+                if path_token.match(token) and not (B.REPO / token).exists():
+                    errors.append(f"repo: modes/{mode.name}/CONTEXT.md reference missing: {token}")
+
+    skills_dir = B.REPO / "skills"
+    if skills_dir.is_dir():
+        for skill in sorted(p for p in skills_dir.iterdir() if p.is_dir()):
+            if skill.name.startswith(("_", ".")):
+                continue
+            skill_file = skill / "SKILL.md"
+            if not skill_file.is_file():
+                errors.append(f"repo: skill {skill.name} missing SKILL.md")
+                continue
+            meta, _ = B.parse_frontmatter(skill_file.read_text(encoding="utf-8"))
+            if not meta.get("name") or meta.get("name") != skill.name:
+                errors.append(f"repo: skills/{skill.name}/SKILL.md name must equal directory name")
+            if not meta.get("description"):
+                errors.append(f"repo: skills/{skill.name}/SKILL.md missing description")
+
+    for rel in ("justfile", "SPEC.md", "_meta/entities.json", "_templates/records"):
+        if not (B.REPO / rel).exists():
+            errors.append(f"repo: missing {rel}")
+
+
+def check_data(errors: list[str], data: Path) -> tuple[int, int, int, int]:
+    if not data.is_dir():
+        errors.append(f"data: data root missing: {data}")
+        return 0, 0, 0, 0
+    for rel in (
+        "CONTEXT.md",
+        "profile/company.md",
+        "config/policy.json",
+        "config/models.json",
+        "config/adapters.json",
+    ):
+        if not (data / rel).is_file():
+            errors.append(f"data: missing {rel}")
+
+    try:
+        policy = B.read_json(data / "config" / "policy.json", {})
+    except json.JSONDecodeError as exc:
+        errors.append(f"data: config/policy.json invalid JSON: {exc}")
+        policy = {}
+    approvers = [str(a) for a in policy.get("approvers", [])] if isinstance(policy.get("approvers"), list) else []
+    if not approvers:
+        errors.append("data: policy has no approvers")
+    classes = policy.get("data_classes", {})
+    for name in ("public", "internal", "confidential", "restricted"):
+        if name not in classes:
+            errors.append(f"data: policy missing data class '{name}'")
+
+    entities = B.load_entities()
+    types = entities.get("types", {})
+    required = entities.get("required_fields", [])
+    seen_ids: dict[str, str] = {}
+    archive_dir = data / "archive"
+    if archive_dir.is_dir():
+        for path in sorted(archive_dir.rglob("*.md")):
+            meta, _ = B.parse_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
+            if meta.get("id"):
+                seen_ids[str(meta["id"])] = path.relative_to(data).as_posix()
+
+    record_count = 0
+    citation_refs: list[tuple[str, str]] = []
+    record_refs: list[tuple[str, str, str]] = []
+
+    for path in B.iter_data_files(data, ".md"):
+        if path.name in ("CONTEXT.md", "company.md", "policies.md"):
+            continue
+        if path.parent == data / "profile" / "founders":
+            continue
+        text = path.read_text(encoding="utf-8")
+        meta, _ = B.parse_frontmatter(text)
+        rel = path.relative_to(data).as_posix()
+
+        if meta.get("id"):
+            record_count += 1
+            for field in required:
+                value = meta.get(field, "")
+                if value is None or str(value).strip() == "":
+                    errors.append(f"data: {rel} missing required field '{field}'")
+            rtype = str(meta.get("type", ""))
+            spec = types.get(rtype)
+            if not spec:
+                errors.append(f"data: {rel} has unknown type '{rtype}'")
+            else:
+                rid = str(meta["id"])
+                if rid in seen_ids:
+                    errors.append(f"data: duplicate id {rid} in {rel} and {seen_ids[rid]}")
+                else:
+                    seen_ids[rid] = rel
+                prefix = str(spec.get("prefix", ""))
+                if spec.get("id_style") == "decision":
+                    if not re.match(rf"^{re.escape(prefix)}-\d{{4}}-\d{{3}}$", rid):
+                        errors.append(f"data: {rel} id '{rid}' must match {prefix}-YYYY-NNN")
+                else:
+                    if not re.match(rf"^{re.escape(prefix)}-\d{{4}}$", rid):
+                        errors.append(f"data: {rel} id '{rid}' must match {prefix}-NNNN")
+                if not rel.startswith(str(spec.get("dir", "")) + "/"):
+                    errors.append(f"data: {rel} is not inside {spec.get('dir')}/")
+                if not path.name.startswith(rid):
+                    errors.append(f"data: {rel} filename must start with id '{rid}'")
+                status = str(meta.get("status", ""))
+                if status not in spec.get("statuses", []):
+                    errors.append(f"data: {rel} status '{status}' not allowed for {rtype}")
+
+            for key in REF_KEYS:
+                value = str(meta.get(key, "")).strip()
+                if RECORD_ID_RE.match(value):
+                    record_refs.append((rel, key, value))
+            links = meta.get("links", [])
+            if isinstance(links, list):
+                for item in links:
+                    value = str(item).strip()
+                    if RECORD_ID_RE.match(value):
+                        record_refs.append((rel, "links", value))
+
+        clean = strip_fences(text)
+        for sid in CITATION_RE.findall(clean):
+            citation_refs.append((rel, sid))
+        for target in LINK_RE.findall(clean):
+            if target.startswith(("http://", "https://", "mailto:", "tel:", "#")):
+                continue
+            target_path = target.split("#", 1)[0]
+            if not target_path:
+                continue
+            resolved = (path.parent / target_path).resolve()
+            if not resolved.exists():
+                errors.append(f"data: {rel} broken link: {target}")
+
+    source_count = 0
+    sources_ok: set[str] = set()
+    sources_dir = data / "knowledge" / "sources"
+    if sources_dir.is_dir():
+        for meta_path in sorted(sources_dir.glob("S-*.json")):
+            source_count += 1
+            rel = meta_path.relative_to(data).as_posix()
+            before = len(errors)
+            try:
+                meta = B.read_json(meta_path, {})
+            except json.JSONDecodeError as exc:
+                errors.append(f"data: {rel} invalid JSON: {exc}")
+                continue
+            for field in ("id", "url", "fetched_at", "sha256", "body_path"):
+                if not meta.get(field):
+                    errors.append(f"data: {rel} missing field '{field}'")
+            if meta.get("id") and meta_path.stem != meta["id"]:
+                errors.append(f"data: {rel} id does not match filename")
+            body_path = data / str(meta.get("body_path", ""))
+            if not body_path.is_file():
+                errors.append(f"data: {rel} snapshot body missing: {meta.get('body_path')}")
+            elif B.sha256_bytes(body_path.read_bytes()) != meta.get("sha256"):
+                errors.append(f"data: {rel} snapshot body hash mismatch")
+            if len(errors) == before and meta.get("id"):
+                sources_ok.add(str(meta["id"]))
+
+    for rel, sid in citation_refs:
+        if sid not in sources_ok:
+            errors.append(f"data: {rel} unresolved or invalid citation [{sid}]")
+    for rel, key, value in record_refs:
+        if value not in seen_ids:
+            errors.append(f"data: {rel} field '{key}' references missing record {value}")
+
+    action_count = 0
+    seen_actions: dict[str, str] = {}
+    action_dirs = B.action_dirs(data)
+    for status, folder in action_dirs.items():
+        if not folder.is_dir():
+            errors.append(f"data: missing actions/{status}/ directory")
+            continue
+        for action_path in sorted(folder.glob("AR-*.json")):
+            action_count += 1
+            rel = action_path.relative_to(data).as_posix()
+            try:
+                action = B.read_json(action_path, {})
+            except json.JSONDecodeError as exc:
+                errors.append(f"data: {rel} invalid JSON: {exc}")
+                continue
+            aid = str(action.get("id", ""))
+            if action_path.stem != aid:
+                errors.append(f"data: {rel} id '{aid}' does not match filename")
+            if aid in seen_actions:
+                errors.append(f"data: duplicate action {aid}: {rel} and {seen_actions[aid]}")
+            else:
+                seen_actions[aid] = rel
+            if action.get("status") != status:
+                errors.append(f"data: {rel} status '{action.get('status')}' does not match folder '{status}'")
+            if action.get("digest") != B.action_digest(action):
+                errors.append(f"data: {rel} digest does not match content")
+            contact_ref = str(action.get("contact", "")).strip()
+            if contact_ref and contact_ref not in seen_ids:
+                errors.append(f"data: {rel} contact references missing record {contact_ref}")
+            approvals = action.get("approvals", [])
+            if status in ("approved", "executed"):
+                if not isinstance(approvals, list) or not approvals:
+                    errors.append(f"data: {rel} is {status} without founder approval")
+                else:
+                    for approval in approvals:
+                        if approval.get("digest") != action.get("digest"):
+                            errors.append(f"data: {rel} approval digest mismatch")
+                        if str(approval.get("approver", "")) not in approvers:
+                            errors.append(f"data: {rel} approver '{approval.get('approver')}' not in policy")
+                    needed = B.required_approvals(action, policy)
+                    distinct = {str(a.get("approver")) for a in approvals if a.get("digest") == action.get("digest")}
+                    if len(distinct) < needed:
+                        errors.append(f"data: {rel} needs {needed} distinct approver(s), has {len(distinct)}")
+                if status == "executed" and not action.get("receipt"):
+                    errors.append(f"data: {rel} executed without a receipt")
+            elif approvals:
+                for approval in approvals:
+                    if approval.get("digest") != action.get("digest"):
+                        errors.append(f"data: {rel} pending approval digest mismatch")
+
+    ledger_count = 0
+    log_dir = data / "log"
+    if log_dir.is_dir():
+        for ledger in sorted(log_dir.glob("*.jsonl")):
+            ledger_count += 1
+            rel = ledger.relative_to(data).as_posix()
+            expected_seq = 1
+            last_hash = ""
+            content = ledger.read_text(encoding="utf-8")
+            if not content.strip():
+                continue
+            for lineno, line in enumerate(content.splitlines(), start=1):
+                if not line.strip():
+                    continue
+                try:
+                    item = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    errors.append(f"data: {rel}:{lineno} invalid JSON: {exc}")
+                    break
+                if item.get("seq") != expected_seq:
+                    errors.append(f"data: {rel}:{lineno} expected seq {expected_seq}, found {item.get('seq')}")
+                    break
+                if item.get("prev_hash", "") != last_hash:
+                    errors.append(f"data: {rel}:{lineno} prev_hash mismatch")
+                    break
+                if not item.get("actor") or not item.get("ts"):
+                    errors.append(f"data: {rel}:{lineno} missing actor or ts")
+                last_hash = B.sha256_text(line)
+                expected_seq += 1
+
+    return record_count, source_count, action_count, ledger_count
+
+
+def main() -> int:
+    errors: list[str] = []
+    check_repo(errors)
+    records, sources, actions, ledgers = check_data(errors, B.data_dir())
+    if errors:
+        for msg in errors:
+            print(f"FAIL: {msg}")
+        print(f"Validation failed: {len(errors)} error(s).", file=sys.stderr)
+        return 1
+    print(
+        f"OK: repo checks passed; {records} records, {sources} sources, "
+        f"{actions} actions, {ledgers} ledger files valid."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

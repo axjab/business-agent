@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Create the private company data root scaffold without overwriting existing files."""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bizlib as B
+
+DIRS = [
+    "profile/founders",
+    "strategy/business-plan",
+    "strategy/hypotheses",
+    "strategy/experiments",
+    "strategy/decisions",
+    "knowledge/sources",
+    "knowledge/notes",
+    "knowledge/canada",
+    "knowledge/markets",
+    "knowledge/customers",
+    "knowledge/competitors",
+    "knowledge/technology",
+    "customers/accounts",
+    "customers/contacts",
+    "customers/pipeline",
+    "customers/interviews",
+    "customers/feedback",
+    "product/requirements",
+    "product/roadmap",
+    "product/releases",
+    "product/specs",
+    "finance/assumptions",
+    "finance/actuals",
+    "finance/budgets",
+    "finance/funding",
+    "finance/models",
+    "operations/tasks",
+    "operations/objectives",
+    "operations/workflows",
+    "operations/meetings",
+    "outputs",
+    "actions/pending",
+    "actions/approved",
+    "actions/rejected",
+    "actions/executed",
+    "proposals",
+    "inbox",
+    "log/journal",
+    "archive",
+    "config",
+    "local",
+    ".cache",
+    ".locks",
+]
+
+START_FILES = [
+    ("CONTEXT.md", "CONTEXT.md"),
+    ("profile/company.md", "profile/company.md"),
+    ("profile/policies.md", "profile/policies.md"),
+    ("profile/founders/founder.md", "profile/founders/{actor}.md"),
+    ("config/policy.json", "config/policy.json"),
+    ("config/models.json", "config/models.json"),
+    ("config/adapters.json", "config/adapters.json"),
+]
+
+
+def main() -> int:
+    data = B.data_dir()
+    actor = B.actor()
+    templates = B.REPO / "_templates" / "data-root"
+    created, kept = [], []
+
+    data.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(data, 0o750)
+    except OSError:
+        pass
+
+    for rel in DIRS:
+        folder = data / rel
+        folder.mkdir(parents=True, exist_ok=True)
+        if not rel.startswith((".cache", ".locks", "local")) and not any(folder.iterdir()):
+            # Git does not track empty directories; keep scaffold dirs in snapshots.
+            (folder / ".gitkeep").touch()
+
+    gitignore = data / ".gitignore"
+    if not gitignore.exists():
+        B.write_text_atomic(
+            gitignore,
+            ".cache/\n.locks/\nlocal/\nsecrets/\n.*.lock\n",
+        )
+        created.append(".gitignore")
+    else:
+        kept.append(".gitignore")
+
+    with B.file_lock(data / ".locks" / "init-data.lock"):
+        for src_rel, dst_rel in START_FILES:
+            src = templates / src_rel
+            dst = data / dst_rel.format(actor=B.slugify(actor))
+            if dst.exists():
+                kept.append(str(dst.relative_to(data)))
+                continue
+            text = src.read_text(encoding="utf-8")
+            text = text.replace("{{actor}}", actor).replace("{{date}}", B.today())
+            B.write_text_atomic(dst, text)
+            created.append(str(dst.relative_to(data)))
+
+        B.append_audit(
+            data,
+            "init_data",
+            created=created,
+            kept=kept,
+        )
+
+    print(f"Data root: {data}")
+    if created:
+        print("Created: " + ", ".join(created))
+    if kept:
+        print("Kept existing: " + ", ".join(kept))
+    print("Next: edit profile/company.md and config/policy.json, then run `just check`.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

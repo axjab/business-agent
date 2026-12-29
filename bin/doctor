@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Check the repository, private data root, policy files and tool availability."""
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bizlib as B
+
+
+def main(argv: list[str]) -> int:
+    quiet = "--quiet" in argv
+    fails, warns, oks = [], [], []
+
+    def ok(msg):
+        oks.append(msg)
+
+    def warn(msg):
+        warns.append(msg)
+
+    def fail(msg):
+        fails.append(msg)
+
+    if sys.version_info < (3, 10, 12):
+        fail(f"Python 3.10.12+ required, found {sys.version.split()[0]}")
+    else:
+        ok(f"Python {sys.version.split()[0]}")
+
+    for rel in ("AGENTS.md", "SPEC.md", "justfile", "_meta/entities.json", "_templates/records"):
+        if (B.REPO / rel).exists():
+            ok(f"repo has {rel}")
+        else:
+            fail(f"missing repo file: {rel}")
+
+    for tool, level in (("git", "fail"), ("python3", "fail"), ("jq", "warn"), ("rg", "warn"), ("bwrap", "warn")):
+        path = shutil.which(tool)
+        if path:
+            ok(f"tool {tool}: {path}")
+        elif level == "fail":
+            fail(f"required tool missing: {tool}")
+        else:
+            warn(f"optional tool missing: {tool}")
+
+    data = B.data_dir()
+    actor = B.actor()
+    ok(f"actor: {actor}")
+
+    if not data.is_dir():
+        fail(f"data root missing: {data} (run `just init-data` or set BIZ_DATA_DIR)")
+    else:
+        ok(f"data root: {data}")
+        if not (data / "CONTEXT.md").is_file():
+            fail("data root missing CONTEXT.md")
+        for rel in ("profile/company.md", "config/policy.json", "config/models.json", "config/adapters.json"):
+            if not (data / rel).is_file():
+                fail(f"data root missing {rel}")
+        for rel in ("actions/pending", "knowledge/sources", "log", "outputs", "profile/founders"):
+            if not (data / rel).is_dir():
+                fail(f"data root missing directory {rel}")
+
+        try:
+            policy = B.read_json(data / "config" / "policy.json", {})
+            approvers = policy.get("approvers", [])
+            if not isinstance(approvers, list) or not approvers:
+                fail("config/policy.json has no approvers")
+            elif not any(str(a) not in ("", "founder-name", "{{actor}}") for a in approvers):
+                fail("config/policy.json approvers is empty; set founder OS usernames (e.g. \"agent\")")
+            elif B.os_user() not in [str(a) for a in approvers]:
+                warn(f"OS user '{B.os_user()}' is not in policy approvers: {approvers} (cannot approve actions)")
+            else:
+                ok(f"policy approvers: {', '.join(map(str, approvers))}")
+            classes = policy.get("data_classes", {})
+            if not all(name in classes for name in ("public", "internal", "confidential", "restricted")):
+                fail("config/policy.json missing one of public/internal/confidential/restricted data classes")
+        except json.JSONDecodeError as exc:
+            fail(f"config/policy.json is not valid JSON: {exc}")
+        for rel in ("config/models.json", "config/adapters.json"):
+            try:
+                B.read_json(data / rel, None)
+            except json.JSONDecodeError as exc:
+                fail(f"{rel} is not valid JSON: {exc}")
+
+        if data.stat().st_mode & 0o007:
+            warn(f"data root is world-accessible ({oct(data.stat().st_mode & 0o777)}); recommend 0750 or tighter")
+        if not (data / ".git").is_dir():
+            warn("data root is not a git repository yet; first `just snapshot` initializes it")
+        if (data / "secrets").exists():
+            warn("secrets/ exists inside data root; keep secrets outside snapshots")
+
+    if fails:
+        for msg in fails:
+            print(f"FAIL: {msg}")
+    if not quiet:
+        for msg in oks:
+            print(f"OK: {msg}")
+        for msg in warns:
+            print(f"WARN: {msg}")
+    if fails:
+        print(f"Doctor failed: {len(fails)} error(s), {len(warns)} warning(s).", file=sys.stderr)
+        return 1
+    if not quiet:
+        print(f"Doctor passed with {len(warns)} warning(s).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

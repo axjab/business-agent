@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Execute an approved, digest-intact Action Request through a configured adapter."""
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bizlib as B
+
+
+def load_approvers(data: Path) -> tuple[dict, list[str]]:
+    policy = B.read_json(data / "config" / "policy.json", {}) or {}
+    return policy, [str(a) for a in policy.get("approvers", [])]
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="execute-action", description="Execute an approved Action Request.")
+    parser.add_argument("action_id")
+    args = parser.parse_args(argv)
+    data = B.data_dir()
+    if not data.is_dir():
+        print(f"Data root missing: {data}. Run `just init-data`.", file=sys.stderr)
+        return 1
+    policy, approvers = load_approvers(data)
+    approved_path = data / "actions" / "approved" / f"{args.action_id}.json"
+
+    with B.file_lock(data / ".locks" / "actions.lock"):
+        if not approved_path.is_file():
+            print(f"No approved action {args.action_id}.", file=sys.stderr)
+            return 1
+        action = B.read_json(approved_path, None)
+        if not action or action.get("status") != "approved":
+            print(f"Action {args.action_id} is not in approved state.", file=sys.stderr)
+            return 1
+        if action.get("digest") != B.action_digest(action):
+            print("Digest mismatch: approved content changed. Refusing to execute.", file=sys.stderr)
+            return 1
+        needed = B.required_approvals(action, policy)
+        distinct = {
+            str(a.get("approver"))
+            for a in action.get("approvals", [])
+            if a.get("digest") == action.get("digest") and str(a.get("approver")) in approvers
+        }
+        if len(distinct) < needed:
+            print(f"Action {args.action_id} lacks required approvals ({len(distinct)}/{needed}).", file=sys.stderr)
+            return 1
+
+        adapters = B.read_json(data / "config" / "adapters.json", {}) or {}
+        adapter = (adapters.get("actions") or {}).get(action["kind"])
+        if not adapter or not adapter.get("command"):
+            print(
+                f"No approved adapter configured for kind '{action['kind']}'. "
+                f"Action remains approved and was NOT executed. Configure config/adapters.json after approval.",
+                file=sys.stderr,
+            )
+            return 2
+        command = [str(part).replace("{action_file}", str(approved_path)) for part in adapter["command"]]
+        timeout = int(adapter.get("timeout_seconds", 120))
+
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            B.append_audit(data, "action_execution_unverified", id=args.action_id, error="adapter timed out")
+            print(f"Adapter timed out after {timeout}s; action remains approved and outcome is unverified.", file=sys.stderr)
+            return 1
+        except OSError as exc:
+            B.append_audit(data, "action_execution_failed", id=args.action_id, error=str(exc))
+            print(f"Adapter could not start: {exc}; action remains approved.", file=sys.stderr)
+            return 1
+
+        if result.returncode != 0:
+            B.append_audit(
+                data,
+                "action_execution_failed",
+                id=args.action_id,
+                returncode=result.returncode,
+                stderr=result.stderr[-1000:],
+            )
+            print(f"Adapter failed (exit {result.returncode}); action remains approved.", file=sys.stderr)
+            if result.stderr:
+                print(result.stderr[-1000:], file=sys.stderr)
+            return 1
+        try:
+            parsed = json.loads(result.stdout.strip() or "{}")
+        except json.JSONDecodeError as exc:
+            B.append_audit(data, "action_execution_failed", id=args.action_id, error=f"adapter stdout not JSON: {exc}")
+            print(f"Adapter output was not valid JSON: {exc}", file=sys.stderr)
+            return 1
+        if not isinstance(parsed, dict) or parsed.get("verified") is not True:
+            B.append_audit(data, "action_execution_unverified", id=args.action_id, result=parsed)
+            print("Adapter did not confirm verification (need {\"verified\": true}); action remains approved.", file=sys.stderr)
+            return 1
+
+        current = B.read_json(approved_path, None)
+        if not current or current.get("digest") != B.action_digest(current) or current.get("digest") != action.get("digest"):
+            B.append_audit(data, "action_execution_unverified", id=args.action_id, error="action changed during execution")
+            print("Action changed during execution; receipt not recorded. Reconcile before retrying.", file=sys.stderr)
+            return 1
+        current["status"] = "executed"
+        current["receipt"] = {
+            "executed_at": B.utc_now(),
+            "executed_by": B.os_user(),
+            "adapter_kind": current["kind"],
+            "result": parsed,
+        }
+        target = data / "actions" / "executed" / f"{args.action_id}.json"
+        B.write_json_atomic(target, current)
+        approved_path.unlink()
+        B.append_audit(data, "action_executed", id=args.action_id, digest=current["digest"], result=parsed)
+    print(f"Executed {args.action_id}. Receipt recorded in actions/executed/{args.action_id}.json")
+    print(json.dumps(parsed, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

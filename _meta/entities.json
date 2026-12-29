@@ -1,0 +1,93 @@
+{
+  "required_fields": ["id", "type", "title", "status", "created_at", "created_by"],
+  "types": {
+    "hypothesis": {
+      "prefix": "H",
+      "id_style": "seq",
+      "dir": "strategy/hypotheses",
+      "template": "hypothesis.md",
+      "statuses": ["untested", "testing", "validated", "refuted", "parked"],
+      "default_status": "untested"
+    },
+    "experiment": {
+      "prefix": "X",
+      "id_style": "seq",
+      "dir": "strategy/experiments",
+      "template": "experiment.md",
+      "statuses": ["planned", "running", "completed", "abandoned"],
+      "default_status": "planned"
+    },
+    "decision": {
+      "prefix": "D",
+      "id_style": "decision",
+      "dir": "strategy/decisions",
+      "template": "decision.md",
+      "statuses": ["proposed", "accepted", "superseded"],
+      "default_status": "proposed"
+    },
+    "account": {
+      "prefix": "A",
+      "id_style": "seq",
+      "dir": "customers/accounts",
+      "template": "account.md",
+      "statuses": ["prospect", "qualified", "customer", "churned", "disqualified"],
+      "default_status": "prospect"
+    },
+    "contact": {
+      "prefix": "C",
+      "id_style": "seq",
+      "dir": "customers/contacts",
+      "template": "contact.md",
+      "statuses": ["new", "contacted", "replied", "meeting", "customer", "do-not-contact"],
+      "default_status": "new"
+    },
+    "opportunity": {
+      "prefix": "O",
+      "id_style": "seq",
+      "dir": "customers/pipeline",
+      "template": "opportunity.md",
+      "statuses": ["new", "discovery", "qualified", "proposal", "negotiation", "won", "lost", "parked"],
+      "default_status": "new"
+    },
+    "interview": {
+      "prefix": "I",
+      "id_style": "seq",
+      "dir": "customers/interviews",
+      "template": "interview.md",
+      "statuses": ["scheduled", "completed", "summarized"],
+      "default_status": "scheduled"
+    },
+    "requirement": {
+      "prefix": "R",
+      "id_style": "seq",
+      "dir": "product/requirements",
+      "template": "requirement.md",
+      "statuses": ["proposed", "validated", "building", "shipped", "rejected"],
+      "default_status": "proposed"
+    },
+    "research-note": {
+      "prefix": "N",
+      "id_style": "seq",
+      "dir": "knowledge/notes",
+      "template": "research-note.md",
+      "statuses": ["draft", "current", "stale"],
+      "default_status": "draft"
+    },
+    "task": {
+      "prefix": "T",
+      "id_style": "seq",
+      "dir": "operations/tasks",
+      "template": "task.md",
+      "statuses": ["open", "in-progress", "blocked", "done", "cancelled"],
+      "default_status": "open"
+    },
+    "proposal": {
+      "prefix": "P",
+      "id_style": "seq",
+      "dir": "proposals",
+      "template": "proposal.md",
+      "statuses": ["draft", "evaluating", "approved", "rejected", "implemented", "archived"],
+      "default_status": "draft"
+    }
+  }
+}

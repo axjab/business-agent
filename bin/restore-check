@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Verify that a committed data-root snapshot restores and validates cleanly."""
+from __future__ import annotations
+
+import argparse
+import io
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bizlib as B
+
+
+def validate_copy(target: Path, data: Path) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    env["BIZ_DATA_DIR"] = str(target)
+    return subprocess.run(
+        [sys.executable, str(B.REPO / "bin" / "validate")],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="restore-check", description="Validate a restored snapshot.")
+    parser.add_argument("--rev", default="HEAD")
+    parser.add_argument("--dir", default="", help="Validate an existing copied directory instead of git archive")
+    args = parser.parse_args(argv)
+    data = B.data_dir()
+
+    if args.dir:
+        target = Path(args.dir).resolve()
+        if not target.is_dir():
+            print(f"Directory not found: {target}", file=sys.stderr)
+            return 1
+        result = validate_copy(target, data)
+        if result.returncode != 0:
+            print(result.stdout + result.stderr, file=sys.stderr)
+            return 1
+        print(f"OK: restored directory validates: {target}")
+        return 0
+
+    if not (data / ".git").is_dir():
+        print("No data-root git snapshots yet. Run `just snapshot` first.", file=sys.stderr)
+        return 1
+    archive = subprocess.run(
+        ["git", "-C", str(data), "archive", "--format=tar", args.rev],
+        capture_output=True,
+    )
+    if archive.returncode != 0:
+        print(archive.stderr.decode("utf-8", errors="replace") or "git archive failed", file=sys.stderr)
+        return 1
+    with tempfile.TemporaryDirectory(prefix="business-agent-restore-") as tmp:
+        target = Path(tmp)
+        try:
+            with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tf:
+                tf.extractall(target, filter="data")
+        except (tarfile.TarError, OSError) as exc:
+            print(f"Snapshot extraction failed: {exc}", file=sys.stderr)
+            return 1
+        files = [p for p in target.rglob("*") if p.is_file()]
+        result = validate_copy(target, data)
+        if result.returncode != 0:
+            print(result.stdout + result.stderr, file=sys.stderr)
+            return 1
+        print(f"OK: restored {args.rev} ({len(files)} files) validates in a clean directory.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

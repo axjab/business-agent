@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Report token usage and cost from log/usage.jsonl against the monthly budget."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bizlib as B
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="usage", description="Summarize model usage and budget.")
+    parser.add_argument("--month", default="", help="YYYY-MM prefix filter; default all time")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    data = B.data_dir()
+    ledger = data / "log" / "usage.jsonl"
+    totals = defaultdict(lambda: {"calls": 0, "input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0, "cost_cad": 0.0})
+    if ledger.is_file():
+        for line in ledger.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if args.month and not str(item.get("ts", "")).startswith(args.month):
+                continue
+            model = str(item.get("model", "unknown"))
+            bucket = totals[model]
+            bucket["calls"] += 1
+            for key in ("input_tokens", "cached_input_tokens", "output_tokens"):
+                try:
+                    bucket[key] += int(item.get(key, 0) or 0)
+                except (TypeError, ValueError):
+                    pass
+            try:
+                bucket["cost_cad"] += float(item.get("cost_cad", 0) or 0)
+            except (TypeError, ValueError):
+                pass
+    budget = (B.read_json(data / "config" / "models.json", {}) or {}).get("monthly_budget_cad")
+    total_cost = round(sum(v["cost_cad"] for v in totals.values()), 2)
+    report = {
+        "month": args.month or "all",
+        "by_model": {k: {**v, "cost_cad": round(v["cost_cad"], 2)} for k, v in sorted(totals.items())},
+        "total_cost_cad": total_cost,
+        "monthly_budget_cad": budget,
+        "over_budget": bool(isinstance(budget, (int, float)) and total_cost > budget),
+    }
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(f"Usage report ({report['month']})")
+        if not totals:
+            print("  No usage records.")
+        for model, values in report["by_model"].items():
+            print(
+                f"  {model}: calls={values['calls']} input={values['input_tokens']} "
+                f"cached={values['cached_input_tokens']} output={values['output_tokens']} "
+                f"cost={values['cost_cad']:.2f} CAD"
+            )
+        print(f"  Total: {report['total_cost_cad']:.2f} CAD")
+        if budget is not None:
+            state = "OVER BUDGET" if report["over_budget"] else "within budget"
+            print(f"  Budget: {budget} CAD ({state})")
+            if report["over_budget"]:
+                print("WARN: monthly model budget exceeded; pause non-essential runs.", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

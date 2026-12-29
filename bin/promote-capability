@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Promote a staged Agent Skill to active after approved proposal and founder confirmation."""
+from __future__ import annotations
+
+import argparse
+import re
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bizlib as B
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="promote-capability", description="Promote skills/_staging/<name> to skills/<name>.")
+    parser.add_argument("name")
+    parser.add_argument("--proposal", required=True, help="Approved proposal record ID (P-NNNN)")
+    parser.add_argument("--replace", action="store_true")
+    args = parser.parse_args(argv)
+    if not re.match(r"^[a-z0-9][a-z0-9-]*$", args.name):
+        print("Skill name must be kebab-case.", file=sys.stderr)
+        return 2
+    data = B.data_dir()
+    if not data.is_dir():
+        print(f"Data root missing: {data}. Run `just init-data`.", file=sys.stderr)
+        return 1
+    policy = B.read_json(data / "config" / "policy.json", {})
+    approvers = [str(a) for a in policy.get("approvers", [])]
+    approver = B.os_user()
+    if approver not in approvers:
+        print(f"OS user '{approver}' is not an authorized approver ({', '.join(approvers)}).", file=sys.stderr)
+        return 2
+
+    staged = B.REPO / "skills" / "_staging" / args.name
+    staged_skill = staged / "SKILL.md"
+    if not staged_skill.is_file():
+        print(f"Staged capability not found: {staged_skill}", file=sys.stderr)
+        return 1
+    meta, _ = B.parse_frontmatter(staged_skill.read_text(encoding="utf-8"))
+    if meta.get("name") != args.name:
+        print(f"SKILL.md name '{meta.get('name')}' must equal '{args.name}'.", file=sys.stderr)
+        return 1
+    if not meta.get("description"):
+        print("SKILL.md is missing a description.", file=sys.stderr)
+        return 1
+    staged_sha = B.sha256_bytes(staged_skill.read_bytes())
+
+    found = B.find_record(data, args.proposal)
+    if not found:
+        print(f"Proposal record not found: {args.proposal}", file=sys.stderr)
+        return 1
+    _, proposal_meta, _, proposal_text = found
+    if proposal_meta.get("type") != "proposal" or proposal_meta.get("status") != "approved":
+        print(f"Proposal {args.proposal} must have type proposal and status approved.", file=sys.stderr)
+        return 1
+    if staged_sha not in proposal_text:
+        print(
+            f"Proposal {args.proposal} does not record staged skill sha256 {staged_sha}. "
+            "Update the proposal and have the founder approve it before promotion.",
+            file=sys.stderr,
+        )
+        return 1
+
+    active = B.REPO / "skills" / args.name
+    if active.exists() and not args.replace:
+        print(f"Skill '{args.name}' already exists; pass --replace to archive and replace it.", file=sys.stderr)
+        return 1
+
+    print(f"Promote capability: {args.name}")
+    print(f"  Proposal:  {args.proposal} (approved)")
+    print(f"  Skill sha: {staged_sha}")
+    print(f"  Files:     {', '.join(sorted(p.name for p in staged.iterdir()))}")
+    print(f"  Replace:   {args.replace}")
+    try:
+        with open("/dev/tty", "r", encoding="utf-8") as tty_in, open("/dev/tty", "w", encoding="utf-8") as tty_out:
+            tty_out.write("\nType yes to promote this staged capability: ")
+            tty_out.flush()
+            answer = tty_in.readline()
+    except OSError:
+        print("Promotion requires an interactive terminal run by the founder (no TTY available).", file=sys.stderr)
+        return 2
+    if answer.strip() != "yes":
+        print("Not promoted.")
+        return 1
+    if B.sha256_bytes(staged_skill.read_bytes()) != staged_sha:
+        print("Staged skill changed during review. Refusing.", file=sys.stderr)
+        return 1
+
+    if active.exists():
+        archive_dir = B.REPO / "skills" / "_archive"
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        stamp = B.utc_now().replace(":", "").replace("-", "")
+        archived = archive_dir / f"{args.name}-{stamp}"
+        shutil.move(str(active), str(archived))
+        print(f"Archived previous skill -> {archived.relative_to(B.REPO)}")
+
+    shutil.move(str(staged), str(active))
+    B.write_text_atomic(
+        active / "VERSION",
+        f"promoted_at: {B.utc_now()}\npromoted_by: {approver}\nproposal: {args.proposal}\nsha256: {staged_sha}\n",
+    )
+    B.append_audit(
+        data,
+        "capability_promoted",
+        name=args.name,
+        approved_by=approver,
+        proposal=args.proposal,
+        sha256=staged_sha,
+        replaced=bool(args.replace),
+    )
+    print(f"Promoted skills/{args.name} (sha256 {staged_sha[:12]})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

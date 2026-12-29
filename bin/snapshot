@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Validate then commit a local Git snapshot of the private data root."""
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bizlib as B
+
+
+def run_git(data: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(data), *args],
+        capture_output=True,
+        text=True,
+        check=check,
+    )
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="snapshot", description="Snapshot the data root into local git.")
+    parser.add_argument("--tag", default="")
+    args = parser.parse_args(argv)
+    data = B.data_dir()
+    if not data.is_dir():
+        print(f"Data root missing: {data}. Run `just init-data`.", file=sys.stderr)
+        return 1
+
+    check = subprocess.run(
+        [sys.executable, str(B.REPO / "bin" / "validate")],
+        capture_output=True,
+        text=True,
+        env=os.environ.copy(),
+    )
+    if check.returncode != 0:
+        print("Refusing to snapshot: validation failed.", file=sys.stderr)
+        print(check.stdout + check.stderr, file=sys.stderr)
+        return 1
+
+    if not (data / ".git").is_dir():
+        run_git(data, "init", "-q")
+    gitignore = data / ".gitignore"
+    needed = [".cache/", ".locks/", "local/", "secrets/", ".*.lock"]
+    existing = gitignore.read_text(encoding="utf-8") if gitignore.is_file() else ""
+    missing = [item for item in needed if item not in existing.splitlines()]
+    if missing:
+        B.write_text_atomic(gitignore, existing.rstrip("\n") + ("\n" if existing.strip() else "") + "\n".join(missing) + "\n")
+
+    run_git(data, "add", "-A")
+    staged = run_git(data, "diff", "--cached", "--quiet", check=False)
+    if staged.returncode == 0:
+        print("No changes to snapshot.")
+        return 0
+    label = args.tag.strip() or B.utc_now()
+    B.append_audit(data, "snapshot", label=label)
+    run_git(data, "add", "-A")
+    commit = run_git(
+        data,
+        "-c",
+        "user.name=business-agent",
+        "-c",
+        "user.email=business-agent@local",
+        "commit",
+        "-q",
+        "-m",
+        f"snapshot: {label}",
+        check=False,
+    )
+    if commit.returncode != 0:
+        print(commit.stderr.strip() or "git commit failed", file=sys.stderr)
+        return 1
+    rev = run_git(data, "rev-parse", "--short", "HEAD").stdout.strip()
+    print(f"Snapshot {rev} recorded: snapshot: {label}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

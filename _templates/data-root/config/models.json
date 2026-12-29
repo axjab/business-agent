@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "monthly_budget_cad": 150,
+  "routes": {
+    "classify_extract": { "tier": "local_or_small", "provider": "", "model": "" },
+    "research_draft": { "tier": "mid", "provider": "", "model": "" },
+    "strategy_review": { "tier": "frontier", "provider": "", "model": "" }
+  },
+  "notes": "Set provider/model per route in your runtime configuration. Never store API keys here."
+}

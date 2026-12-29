@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Search the derived index. Usage: search [--kind KIND] [--limit N] QUERY [QUERY...]."""
+from __future__ import annotations
+
+import argparse
+import re
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bizlib as B
+
+
+def build_index() -> int:
+    return subprocess.run([sys.executable, str(B.REPO / "bin" / "index")]).returncode
+
+
+def index_is_stale(data: Path, index: Path) -> bool:
+    if not index.is_file():
+        return True
+    index_mtime = index.stat().st_mtime
+    skip_parts = {".git", ".cache", ".locks", "local", "secrets", "archive"}
+    for path in data.rglob("*"):
+        if not path.is_file() or path.suffix not in (".md", ".json"):
+            continue
+        if any(part in skip_parts for part in path.relative_to(data).parts):
+            continue
+        if path.stat().st_mtime > index_mtime:
+            return True
+    return False
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="search", description="Search company records.")
+    parser.add_argument("--kind", default="")
+    parser.add_argument("--limit", type=int, default=10)
+    parser.add_argument("query", nargs="+")
+    args = parser.parse_args(argv)
+    data = B.data_dir()
+    index = data / ".cache" / "index.sqlite"
+    if index_is_stale(data, index):
+        if build_index() != 0:
+            return 1
+    query_text = " ".join(args.query).strip()
+    conn = sqlite3.connect(index)
+    conn.row_factory = sqlite3.Row
+    try:
+        tokens = re.findall(r"[A-Za-z0-9_]+", query_text)
+        rows = []
+        if tokens:
+            fts_query = " OR ".join(f'"{token}"' for token in tokens)
+            sql = (
+                "SELECT path, title, kind, status, "
+                "snippet(docs_fts, 1, '[', ']', '...', 12) AS snip "
+                "FROM docs_fts WHERE docs_fts MATCH ?"
+            )
+            params: list = [fts_query]
+            if args.kind:
+                sql += " AND kind = ?"
+                params.append(args.kind)
+            sql += " ORDER BY bm25(docs_fts) LIMIT ?"
+            params.append(args.limit)
+            try:
+                rows = conn.execute(sql, params).fetchall()
+            except sqlite3.OperationalError:
+                rows = []
+        if not rows:
+            like = f"%{query_text}%"
+            sql = "SELECT path, title, kind, status, substr(body, 1, 300) AS snip FROM docs WHERE (title LIKE ? OR body LIKE ?)"
+            params = [like, like]
+            if args.kind:
+                sql += " AND kind = ?"
+                params.append(args.kind)
+            sql += " LIMIT ?"
+            params.append(args.limit)
+            rows = conn.execute(sql, params).fetchall()
+    finally:
+        conn.close()
+    if not rows:
+        print(f"No matches for: {query_text}")
+        return 1
+    for row in rows:
+        label = "/".join(p for p in (row["kind"], row["status"]) if p)
+        print(f"{row['path']} [{label}] {row['title']}")
+        snippet = " ".join(str(row["snip"] or "").split())
+        if snippet:
+            print(f"  {snippet}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

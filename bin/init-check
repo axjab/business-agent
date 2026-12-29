@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Session start check. Plain mode exits 2 on failure; --hook emits SessionStart JSON."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bizlib as B
+
+
+def run_doctor() -> tuple[bool, str]:
+    result = subprocess.run(
+        [sys.executable, str(B.REPO / "bin" / "doctor"), "--quiet"],
+        capture_output=True,
+        text=True,
+        env=os.environ.copy(),
+    )
+    output = (result.stdout + result.stderr).strip()
+    return result.returncode == 0, output
+
+
+def hook_source() -> str:
+    if sys.stdin.isatty():
+        return ""
+    raw = sys.stdin.read().strip()
+    if not raw:
+        return ""
+    try:
+        return str(json.loads(raw).get("source", ""))
+    except json.JSONDecodeError:
+        return ""
+
+
+def main(argv: list[str]) -> int:
+    hook = "--hook" in argv
+    if hook:
+        source = hook_source()
+    passed, message = run_doctor()
+    if not passed:
+        detail = message or "bin/doctor failed"
+        if hook:
+            print(
+                json.dumps(
+                    {
+                        "systemMessage": f"⚠️ {detail}",
+                        "hookSpecificOutput": {
+                            "hookEventName": "SessionStart",
+                            "additionalContext": f"bin/doctor failed: {detail}",
+                        },
+                    }
+                )
+            )
+            return 0
+        print(message, file=sys.stderr)
+        return 2
+    if hook:
+        if source == "startup":
+            print(json.dumps({"systemMessage": "business-agent online."}))
+        return 0
+    print("init-check: ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

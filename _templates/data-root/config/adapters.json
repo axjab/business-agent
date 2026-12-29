@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "actions": {},
+  "notes": "Each approved external action kind maps to an adapter command. Empty means fail closed. Example: {\"send_email\": {\"command\": [\"/usr/local/bin/send-email\", \"{action_file}\"]}}. Configure only after founder approval of the integration and credentials."
+}

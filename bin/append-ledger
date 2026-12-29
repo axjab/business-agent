@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Append one JSON object to an approved append-only ledger."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bizlib as B
+
+ALLOWED = ("audit", "corrections", "egress", "usage")
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="append-ledger", description="Append a JSON record to a log ledger.")
+    parser.add_argument("ledger", choices=ALLOWED)
+    parser.add_argument("--json", default="-", help="JSON object string, or - to read stdin")
+    args = parser.parse_args(argv)
+
+    data = B.data_dir()
+    if not data.is_dir():
+        print(f"Data root missing: {data}. Run `just init-data`.", file=sys.stderr)
+        return 1
+    raw = sys.stdin.read() if args.json == "-" else args.json
+    try:
+        record = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        print(f"Invalid JSON: {exc}", file=sys.stderr)
+        return 2
+    if not isinstance(record, dict):
+        print("Ledger record must be a JSON object.", file=sys.stderr)
+        return 2
+    record.pop("seq", None)
+    record.pop("prev_hash", None)
+    if args.ledger == "audit":
+        event = str(record.get("event", "event"))
+        record["event"] = event if event.startswith("manual:") else f"manual:{event}"
+    record.setdefault("actor", B.actor())
+    record.setdefault("ts", B.utc_now())
+    result = B.jsonl_append(data / "log" / f"{args.ledger}.jsonl", record)
+    print(f"{args.ledger}: seq={result['seq']} prev_hash={result['prev_hash'][:12] or '-'}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

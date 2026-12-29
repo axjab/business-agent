@@ -1,0 +1,7 @@
+# Local, disposable working files and runtime caches.
+local/
+.cache/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store

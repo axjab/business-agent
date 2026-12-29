@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Summarize company data state for a founder or cold-starting agent."""
+from __future__ import annotations
+
+import sys
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bizlib as B
+
+
+def main() -> int:
+    data = B.data_dir()
+    if not data.is_dir():
+        print(f"Data root missing: {data}. Run `just init-data`.", file=sys.stderr)
+        return 1
+    counts: Counter = Counter()
+    open_tasks = []
+    for path in B.iter_data_files(data, ".md"):
+        meta, _ = B.parse_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
+        rtype = meta.get("type")
+        if not rtype:
+            continue
+        counts[str(rtype)] += 1
+        if rtype == "task" and meta.get("status") in ("open", "in-progress", "blocked"):
+            open_tasks.append((str(meta.get("priority", "")), str(meta.get("id", "")), str(meta.get("title", ""))))
+
+    print(f"Data root: {data}")
+    print(f"Actor: {B.actor()}")
+    print("Records: " + (", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "none"))
+
+    pending = sorted(p.stem for p in (data / "actions" / "pending").glob("AR-*.json"))
+    approved = sorted(p.stem for p in (data / "actions" / "approved").glob("AR-*.json"))
+    print("Pending actions: " + (", ".join(pending) or "none"))
+    print("Approved actions awaiting execution: " + (", ".join(approved) or "none"))
+    if open_tasks:
+        print("Open tasks:")
+        for priority, tid, title in sorted(open_tasks)[:10]:
+            print(f"  {tid} [{priority}] {title}")
+
+    journals = sorted((data / "log" / "journal").glob("*.md"))
+    if journals:
+        print(f"Latest journal: {journals[-1].relative_to(data)}")
+
+    audit = data / "log" / "audit.jsonl"
+    if audit.is_file():
+        last_snapshot = None
+        last_line = ""
+        for line in audit.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            last_line = line
+            if '"event": "snapshot"' in line:
+                last_snapshot = line
+        if last_snapshot:
+            print("Last snapshot event: " + last_snapshot[:160])
+        elif last_line:
+            print("Last audit event: " + last_line[:160])
+
+    checkpoint = data / "checkpoint.md"
+    if checkpoint.is_file():
+        lines = [line for line in checkpoint.read_text(encoding="utf-8").splitlines() if line.strip()]
+        print("Checkpoint:")
+        for line in lines[:8]:
+            print("  " + line)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

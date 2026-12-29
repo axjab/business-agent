@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "company": "",
+  "approvers": [],
+  "two_person_above_cad": null,
+  "data_classes": {
+    "public": { "remote_allowed": true },
+    "internal": { "remote_allowed": true },
+    "confidential": { "remote_allowed": false },
+    "restricted": { "remote_allowed": false }
+  },
+  "retention": {
+    "financial_records_years": 6,
+    "transcripts_months": 24,
+    "audit_logs_years": 2
+  }
+}
