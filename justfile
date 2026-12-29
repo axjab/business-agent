@@ -21,6 +21,10 @@ check:
 test:
     @python3 -m unittest discover -s tests -v
 
+# Lint a Markdown file: just lint-md <file>
+lint-md file:
+    @node scripts/lint-md.mjs {{quote(file)}}
+
 # Rebuild the derived SQLite FTS5 search index
 index:
     @python3 bin/index
