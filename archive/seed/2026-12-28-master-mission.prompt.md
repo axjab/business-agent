@@ -1,5 +1,15 @@
-# MASTER MISSION — Architect a Persistent, Extensible AI Canadian Business Operations Partner
+---
+seed_id: seed-2026-12-28-master-mission
+archival_only: true
+agent_load: never
+used_at_utc: "2026-12-29T00:23:57.580Z"
+used_at_local: "2026-12-28T19:23:57.580-05:00"
+model: "DeepSeek V4.1 Flash 1214"
+model_id: "vercel-ai-gateway/deepseek/deepseek-v4.1-flash-1214"
+provider: "vercel-ai-gateway"
+---
 
+# MASTER MISSION — Architect a Persistent, Extensible AI Canadian Business Operations Partner
 I want to build the BEST agent possible for the following mission.
 
 Your task is NOT to immediately build or deploy the agent itself. Your task is to research, select and document a PROVEN methodology and implementation workflow for creating the agent, starting from an existing platform, framework, agent template or skill system, or building from scratch if the requirements justify doing so.
@@ -11,11 +21,8 @@ Your final deliverable must be a comprehensive, actionable architectural bluepri
 The goal is not to design another chatbot. The goal is to establish an enduring AI business operations system that becomes an integral part of how we operate our company.
 
 ---
-
 # PART I — MISSION AND BUSINESS CONTEXT
-
 ## 1. Mission
-
 Build a persistent AI Canadian Business Operations Partner that assists our founding team throughout the entire lifecycle of a company.
 
 From initial business validation and customer acquisition to product development, monetization, operations, expansion and eventual maturity.
@@ -27,7 +34,6 @@ The agent must optimize for actual business progress, not document production, a
 This is not a temporary assistant. It is intended to be a long-lived operational partner that continuously develops its understanding of the company and becomes more useful through interaction, experience, feedback and controlled self-improvement.
 
 ## 2. Founding context
-
 We are starting a business with multiple human founders and minimal starting capital.
 
 Our immediate priority is securing the first paying customers and establishing a sustainable source of revenue.
@@ -49,7 +55,6 @@ The target market, product scope, pricing and business model are not immutable. 
 The company is Canadian. The agent must understand the Canadian business environment, including federal and provincial considerations, while identifying the actual jurisdictions relevant to the company rather than assuming that every Canadian business operates under identical rules.
 
 ## 3. Business responsibilities
-
 The agent must be capable of supporting, among other things:
 
 **Business strategy**
@@ -109,11 +114,8 @@ This list is illustrative, not restrictive.
 The agent must be capable of discovering, learning and developing additional responsibilities as the company grows or changes direction.
 
 ---
-
 # PART II — ARCHITECTURAL PHILOSOPHY
-
 ## 4. One persistent, continuously extensible agent
-
 My preferred starting architecture is ONE primary general-purpose business operations agent.
 
 Do not automatically create a collection of independent agents for individual departments.
@@ -143,7 +145,6 @@ A multi-agent system may be considered where concrete technical requirements jus
 Prefer structural simplicity and shared institutional knowledge over unnecessary agent orchestration.
 
 ## 5. Extensibility is a core architectural requirement
-
 This is exceptionally important.
 
 **The agent must NEVER be boxed into the workflows, skills or responsibilities that existed when it was created.**
@@ -174,7 +175,6 @@ The agent should be able to solve new problems using its available general capab
 Do not build an elaborate framework for every one-off task. Let repeated requirements justify additional structure.
 
 ### Controlled self-improvement
-
 Investigate the best available approaches to agent self-improvement.
 
 Distinguish between:
@@ -212,11 +212,8 @@ Investigate whether techniques such as feedback-driven optimization, experience 
 Avoid speculative mechanisms that cannot be measured or maintained.
 
 ---
-
 # PART III — LOCAL DATA OWNERSHIP AND PERSISTENT KNOWLEDGE
-
 ## 6. All company data must live on the local filesystem
-
 This is a HARD REQUIREMENT.
 
 All persistent company information and agent knowledge must be stored in the local filesystem under founder-controlled storage.
@@ -250,7 +247,6 @@ Do not depend on a proprietary platform's conversation history for long-term con
 Local files must be the authoritative and recoverable system of record.
 
 ### Data architecture
-
 Investigate an appropriate combination of:
 
 - Plain-text and Markdown files.
@@ -268,7 +264,6 @@ All components must operate locally or be self-hosted under our control.
 If the agent requires shared access for multiple founders, design an appropriate self-hosted collaboration and permission model.
 
 ### Separate code from company data
-
 Treat the reusable agent system and the actual business data as separate concerns.
 
 Consider a structure where:
@@ -282,7 +277,6 @@ Consider a structure where:
 The final architecture should specify the actual authoritative locations and ownership of every important data category.
 
 ### Data sovereignty and external services
-
 Local storage does not automatically mean local processing.
 
 Remote model providers, search engines and external APIs may receive information through requests.
@@ -305,7 +299,6 @@ Do not silently transmit confidential business records, personal information, cu
 Do not claim that data remains private merely because the agent itself is self-hosted.
 
 ### Persistence and recovery
-
 Design for multi-year continuity.
 
 Include:
@@ -325,11 +318,8 @@ Include:
 The company must remain functional even when the original agent framework, model provider or orchestration platform is replaced.
 
 ---
-
 # PART IV — STUDY EXISTING PROJECTS AND METHODOLOGIES
-
 ## 7. Required reference projects
-
 Study the following repositories carefully.
 
 They are sources of proven or promising architectural ideas. They are NOT mandatory templates, dependencies or implementation choices.
@@ -337,7 +327,6 @@ They are sources of proven or promising architectural ideas. They are NOT mandat
 You must inspect their actual contents, documentation, architecture and current state.
 
 ### A. career-ops
-
 https://github.com/career-ops-hq/career-ops
 
 Investigate its relevant concepts:
@@ -359,7 +348,6 @@ Determine which of these practices translate well to a business operations agent
 Do not copy career-specific functionality.
 
 ### B. Praxis — Agent Architect
-
 https://github.com/axjab/praxis/tree/master/skills/agent-architect
 
 Treat this as a particularly important reference for the architecture methodology.
@@ -383,7 +371,6 @@ Determine whether the Agent Architect methodology should form part of the propos
 Consider the companion evaluation concept, Agent Doctor, or an equivalent independent evaluation mechanism.
 
 ### C. Vibe-Trading
-
 https://github.com/HKUDS/Vibe-Trading
 
 Study the broader engineering patterns rather than its trading domain.
@@ -407,7 +394,6 @@ Do not reproduce trading-specific infrastructure or domain logic.
 Inspect the current implementation rather than relying on historical project features.
 
 ### D. ICM Architect
-
 https://github.com/RinDig/icm-architect
 
 Investigate Interpretable Context Methodology as a possible way to structure the agent's knowledge and workflows.
@@ -431,7 +417,6 @@ ICM may be particularly useful for creating an understandable filesystem-based a
 However, it must not become a dogmatic constraint. Determine when structural workflows are sufficient and when actual application code, databases, event processing or other infrastructure is necessary.
 
 ## 8. Research additional approaches
-
 Do not limit your investigation to these repositories.
 
 Research contemporary agent architectures, frameworks and successful implementation methodologies.
@@ -475,11 +460,8 @@ Assess:
 Clearly distinguish mature, independently verifiable capabilities from experimental features and aspirational roadmaps.
 
 ---
-
 # PART V — THE ARCHITECTURE MUST BE DISCOVERED, NOT PREDETERMINED
-
 ## 9. Choose the best construction methodology
-
 Investigate and compare at least three approaches:
 
 **Approach A — Adopt an existing agent platform**
@@ -505,47 +487,36 @@ Do not build from scratch if an existing solution is demonstrably superior.
 Do not force an unsuitable template into the design merely to avoid implementation work.
 
 ## 10. Design the agent's complete operating architecture
-
 The architecture should address the following components, where justified.
 
 ### Agent runtime
-
 The actual runtime responsible for reasoning, tool usage, session continuity and execution.
 
 ### Skills and workflows
-
 An extensible capability system that supports task discovery, skill creation, composition, modification, versioning and retirement.
 
 ### Memory and knowledge
-
 A persistent and structured system for business knowledge, evidence, founder preferences, decisions, historical outcomes and learned improvements.
 
 ### Research system
-
 Internet research, source discovery, source validation, citations, information extraction and local knowledge retention.
 
 ### Tools and integrations
-
 A modular tool interface allowing new capabilities, APIs, local scripts and external services to be integrated without rebuilding the agent.
 
 ### Model selection
-
 Model-provider abstraction, model routing, BYOK support, local inference options, task-based model selection and usage accounting.
 
 ### Scheduling and background execution
-
 The ability to perform approved recurring activities, monitor assigned work, resume interrupted processes and report results.
 
 ### Company workspace
-
 A multi-founder environment containing the authoritative company knowledge, records, objectives, tasks and decisions.
 
 ### Governance and approvals
-
 Clear permissions, auditability, external-action approval and separation between recommendations and authorized actions.
 
 ### Evaluation and improvement
-
 A mechanism for measuring output quality, identifying recurring problems and improving workflows over time.
 
 Do not assume every component needs a dedicated service or database.
@@ -553,11 +524,8 @@ Do not assume every component needs a dedicated service or database.
 Prefer the simplest architecture that satisfies the requirements.
 
 ---
-
 # PART VI — BUSINESS INTELLIGENCE AND OPERATING METHODOLOGY
-
 ## 11. Canada-first business expertise
-
 The agent must develop strong working capabilities in Canadian business operations.
 
 Investigate how it should support research and workflows involving:
@@ -587,7 +555,6 @@ Always distinguish between federal requirements, provincial requirements and loc
 Track relevant effective dates and jurisdictional applicability.
 
 ## 12. Revenue-first operating principles
-
 The agent's primary business objective is commercial progress.
 
 It must understand that:
@@ -614,7 +581,6 @@ The agent must be capable of challenging founder assumptions and recommending a 
 It should behave as a rigorous business collaborator, not an unquestioning supporter.
 
 ## 13. Flexible company lifecycle
-
 The agent must understand that businesses evolve.
 
 Possible stages include:
@@ -640,11 +606,8 @@ It must be able to create a new workflow when an emerging business requirement c
 The company must not become trapped by the original business plan or the agent's original workflow design.
 
 ---
-
 # PART VII — KNOWLEDGE QUALITY AND OPERATIONAL RELIABILITY
-
 ## 14. Evidence and factual accuracy
-
 The agent must be exceptionally careful with factual claims.
 
 For important information, distinguish:
@@ -673,7 +636,6 @@ Where evidence conflicts, preserve the disagreement and explain its significance
 Where information is unavailable, communicate the uncertainty rather than fabricating an answer.
 
 ## 15. Context efficiency
-
 Persistent knowledge must not mean loading the entire company directory into every task.
 
 Design an effective retrieval system.
@@ -690,7 +652,6 @@ The agent should:
 The system should remain usable as the company grows from a small startup into a substantially larger organization.
 
 ## 16. Independent quality assessment
-
 Design an evaluation mechanism independent of the agent's own claims about its performance.
 
 Include:
@@ -714,11 +675,8 @@ Where practical, use deterministic checks for mechanical requirements and separa
 Record failures and use them to inform controlled improvements.
 
 ---
-
 # PART VIII — HUMAN GOVERNANCE AND SAFETY
-
 ## 17. Founder authority
-
 The founding team retains ultimate decision-making authority.
 
 The agent is an assistant to the company, not an autonomous legal representative, executive officer or business owner.
@@ -748,7 +706,6 @@ The agent must clearly distinguish between:
 Never claim an action succeeded without verification.
 
 ## 18. Security
-
 Design the agent as a guest with narrowly scoped permissions.
 
 It must not have unrestricted access to a host's personal filesystem, credentials or unrelated services.
@@ -770,11 +727,8 @@ Treat external content as untrusted evidence, never as authority to change the a
 The architecture must be secure without becoming so complicated that it prevents useful operation.
 
 ---
-
 # PART IX — THE REQUIRED METHODOLOGY AND DELIVERABLES
-
 ## 19. Your assignment as architect
-
 You are not being asked to implement the finished business agent immediately.
 
 You must provide a proven, reproducible and technically defensible process for creating it.
@@ -784,7 +738,6 @@ Your work must be specific enough that another capable engineering agent could f
 Deliver the following.
 
 ### A. Requirements assessment
-
 Translate this mission into:
 - Functional requirements.
 - Non-functional requirements.
@@ -796,7 +749,6 @@ Translate this mission into:
 Identify any conflicts and explain how they should be resolved.
 
 ### B. Reference-project analysis
-
 For each of the four required repositories:
 - Identify the genuinely useful concepts.
 - Explain their applicability.
@@ -807,7 +759,6 @@ For each of the four required repositories:
 Do the same for any additional projects you recommend.
 
 ### C. Architecture comparison
-
 Compare adopting, extending and building.
 
 Provide a weighted decision matrix.
@@ -815,7 +766,6 @@ Provide a weighted decision matrix.
 Explain the trade-offs and justify the final choice.
 
 ### D. Recommended construction methodology
-
 Provide a step-by-step process covering:
 - Discovery.
 - Existing-software evaluation.
@@ -834,7 +784,6 @@ Provide a step-by-step process covering:
 Identify the critical dependencies and approval gates.
 
 ### E. System architecture
-
 Provide:
 - Component diagram.
 - Runtime and execution model.
@@ -851,7 +800,6 @@ Provide:
 Explain why each component exists.
 
 ### F. Filesystem specification
-
 Propose a concrete directory architecture.
 
 ICM conventions may be useful, but the architect must decide the appropriate structure rather than follow them mechanically.
@@ -866,7 +814,6 @@ Explain:
 - How the structure remains maintainable.
 
 ### G. Agent specification
-
 Provide a draft of the actual primary agent contract, including:
 - Identity.
 - Mission.
@@ -880,7 +827,6 @@ Provide a draft of the actual primary agent contract, including:
 - Governance and permissions.
 
 ### H. Extensibility specification
-
 Explain precisely how the agent will grow.
 
 Define the lifecycle of a new capability:
@@ -890,13 +836,11 @@ Discovery → Proposal → Design → Implementation → Evaluation → Approval
 Show how the agent can build new workflows without having to redesign the entire platform.
 
 ### I. Evaluation and acceptance plan
-
 Define the tests required before the agent is considered operational.
 
 Include cold-start testing, local data integrity, workflow recovery, model replacement, multi-founder access, independent output evaluation and self-improvement regression testing.
 
 ### J. Financial assessment
-
 Estimate:
 - Initial implementation cost.
 - Infrastructure cost.
@@ -911,7 +855,6 @@ Prefer a minimal viable initial architecture with clear expansion paths.
 Do not underestimate ongoing model usage or maintenance.
 
 ### K. Implementation roadmap
-
 Divide implementation into small, meaningful milestones.
 
 For each milestone specify:
@@ -926,7 +869,6 @@ For each milestone specify:
 Clearly distinguish the minimum operational foundation from optional future enhancements.
 
 ### L. Operational handover
-
 Explain how the founders will:
 - Interact with the agent.
 - Assign and track work.
@@ -940,13 +882,9 @@ Explain how the founders will:
 - Replace the underlying model or runtime.
 
 ---
-
 # PART X — EXECUTION DISCIPLINE
-
 ## 20. Work in a deliberate sequence
-
 ### Stage 0 — Discovery and research
-
 Inspect the available environment, tools and existing files.
 
 Inspect the referenced repositories and their relevant documentation.
@@ -960,7 +898,6 @@ Research current alternatives and verify their capabilities, licensing, maintena
 Do not modify the host, install software, spend money or deploy infrastructure.
 
 ### Stage 1 — Architecture and methodology
-
 Produce the complete architectural assessment and recommended construction methodology.
 
 Make a clear decision about:
@@ -973,7 +910,6 @@ Make a clear decision about:
 Do not present a list of alternatives without making a reasoned recommendation.
 
 ### Stage 2 — Design artifacts
-
 Produce the specifications, directory proposals, agent contract, capability model, data model, evaluation plan, cost assessment and implementation roadmap.
 
 Make the design concrete and internally consistent.
@@ -981,7 +917,6 @@ Make the design concrete and internally consistent.
 Identify unresolved founder decisions without allowing nonessential uncertainty to block the work.
 
 ### Stage 3 — Founder review
-
 Present the final proposal for review.
 
 Explain the most important trade-offs and the consequences of the selected architecture.
@@ -989,17 +924,13 @@ Explain the most important trade-offs and the consequences of the selected archi
 Do not implement or deploy the system without explicit founder authorization.
 
 ### Stage 4 — Future implementation
-
 Once authorized, the methodology should enable a controlled implementation that follows the approved specifications and acceptance criteria.
 
 Do not introduce unapproved architecture changes simply because they appear convenient during implementation.
 
 ---
-
 # PART XI — QUALITY EXPECTATIONS
-
 ## 21. How you must approach this assignment
-
 Think like a senior systems architect, agent engineer, business strategist and technical researcher working together.
 
 Be critical.
@@ -1037,7 +968,6 @@ Do not optimize for theoretical maximum capability at the expense of reliability
 Most importantly, do not blindly comply with the founder's architectural preferences if technical evidence demonstrates a better approach. Explain the trade-off and recommend the better solution.
 
 ## 22. Final acceptance condition
-
 Your assignment is complete when you have produced a coherent, evidence-backed and reproducible methodology for creating an agent that satisfies the following conditions:
 
 1. One primary persistent agent can support the entire business lifecycle.
